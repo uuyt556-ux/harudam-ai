@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  var APP = { name: '하루담', en: 'HaruDam', version: '1.0.3', contact: 'uuyt556@gmail.com' };
+  var APP = { name: '하루담', en: 'HaruDam', version: '1.0.4', contact: 'uuyt556@gmail.com' };
   var ST = window.HDStickers;
   var ENG = window.HDEngine;
 

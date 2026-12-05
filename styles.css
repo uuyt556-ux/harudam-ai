@@ -80,7 +80,10 @@ img { max-width: 100%; display: block; }
     linear-gradient(165deg, #FBF5EF 0%, #F9F2FB 50%, #FFF7F0 100%);
   color:var(--ink);overflow:hidden;
   transition:opacity .5s ease, visibility .5s ease;
+  /* 안전망: app.js 를 못 받은(옛 캐시) 브라우저에서도 3.0초 + 0.5초 뒤 반드시 사라지게 */
+  animation:splashAutoHide 1ms linear 3.5s forwards;
 }
+@keyframes splashAutoHide{to{opacity:0;visibility:hidden;pointer-events:none}}
 .splash.out{opacity:0;visibility:hidden;pointer-events:none}
 .splash-glow{position:absolute;border-radius:50%;filter:blur(72px);pointer-events:none}
 .splash-glow.g1{width:440px;height:440px;left:-150px;top:-130px;background:radial-gradient(circle, rgba(168,139,246,.55), rgba(168,139,246,0) 70%)}
