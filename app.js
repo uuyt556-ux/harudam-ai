@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  var APP = { name: '하루담', en: 'HaruDam', version: '1.0.0', contact: 'uuyt556@gmail.com' };
+  var APP = { name: '하루담', en: 'HaruDam', version: '1.0.3', contact: 'uuyt556@gmail.com' };
   var ST = window.HDStickers;
   var ENG = window.HDEngine;
 
@@ -1497,6 +1497,42 @@
     document.body.style.overflow = '';
   }
 
+  /* ─────────── 인트로 포스터 ─────────── */
+  function startSplash() {
+    var splash = $('#splash');
+    if (!splash) return;
+    var done = false;
+    var hideSplash = function () {
+      if (done) return;
+      done = true;
+      splash.classList.add('out');
+      setTimeout(function () { splash.hidden = true; }, 520);
+    };
+    var params = null;
+    try { params = new URLSearchParams(location.search); } catch (e) { params = null; }
+    if (params && params.get('nosplash') === '1') { splash.hidden = true; return; }
+    var timer = setTimeout(hideSplash, 3000);
+    var skip = function (e) {
+      if (e) {
+        if (e.cancelable) e.preventDefault();
+        e.stopPropagation();
+      }
+      clearTimeout(timer);
+      hideSplash();
+    };
+    splash.addEventListener('click', skip);
+    splash.addEventListener('touchstart', skip, { passive: true });
+    var skipBtn = $('#splashSkip');
+    if (skipBtn) skipBtn.addEventListener('click', skip);
+    document.addEventListener('keydown', function onKey(ev) {
+      if (ev.key === 'Escape' || ev.key === 'Enter' || ev.key === ' ' || ev.key === 'Spacebar') {
+        clearTimeout(timer);
+        hideSplash();
+        document.removeEventListener('keydown', onKey);
+      }
+    });
+  }
+
   /* ─────────── 이벤트 연결 ─────────── */
   function bind() {
     /* 탭·이동 */
@@ -1719,6 +1755,7 @@
     loadState();
     bind();
     renderAll();
+    startSplash();
     $('#appVersion').textContent = APP.version;
     var v = (location.hash || '').replace('#', '');
     go(v || 'record');

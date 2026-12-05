@@ -21,6 +21,25 @@
 <body>
 <div id="stkDefs" aria-hidden="true"></div>
 
+<!-- ═══════════════ 하루담 인트로 포스터 (스플래시) ═══════════════ -->
+<div class="splash" id="splash" role="dialog" aria-label="하루담 시작 화면">
+  <div class="splash-glow g1" aria-hidden="true"></div>
+  <div class="splash-glow g2" aria-hidden="true"></div>
+  <div class="splash-dots" aria-hidden="true"></div>
+  <div class="splash-inner">
+    <div class="splash-logo"><img src="icon-512.png" alt="하루담 로고" /></div>
+    <div class="splash-brand">
+      <h1>하루담</h1>
+      <span>HaruDam</span>
+    </div>
+    <p class="splash-slogan">말하면 정리되고,<br /><b>다꾸로 남기는</b> AI 하루 기록</p>
+    <div class="splash-chips"><span>🎙️ 음성 메모</span><span>✅ 할 일 추출</span><span>📔 스티커 다이어리</span></div>
+    <div class="splash-bar"><i></i></div>
+    <p class="splash-foot">원철프로그램연구소 · HARUDAM AI</p>
+  </div>
+  <button class="splash-skip" type="button" id="splashSkip">건너뛰기</button>
+</div>
+
 <div class="app">
   <header class="topbar">
     <button class="brand" type="button" data-go="record" aria-label="하루담 홈">
