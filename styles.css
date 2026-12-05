@@ -480,12 +480,13 @@ input::placeholder, textarea::placeholder { color: #B3ACC4; }
 .sheet-head b { font-size: 16px; letter-spacing: -0.02em; }
 .sheet-body { overflow-y: auto; padding: 0 18px 24px; -webkit-overflow-scrolling: touch; }
 
-.diary-meta { display: flex; gap: 10px; align-items: flex-end; margin-bottom: 12px; }
-.diary-meta > .mini-field:first-child { flex: 0 0 134px; }
-.mood-row { display: flex; gap: 5px; overflow-x: auto; padding: 2px 1px 3px; scrollbar-width: none; }
+.diary-meta { display: flex; flex-direction: column; gap: 12px; margin-bottom: 12px; }
+.diary-meta > .mini-field:first-child { flex: none; width: 168px; }
+.diary-meta .mini-field.grow { width: 100%; flex: none; }
+.mood-row { display: flex; gap: 6px; overflow-x: auto; padding: 2px 1px 3px; scrollbar-width: none; }
 .mood-row::-webkit-scrollbar { display: none; }
 .mood {
-  width: 38px; height: 38px; flex: 0 0 auto; border-radius: 12px; font-size: 19px;
+  width: 42px; height: 42px; flex: 1 0 auto; max-width: 56px; border-radius: 13px; font-size: 21px;
   background: #fff; border: 1px solid var(--line);
   display: grid; place-items: center; opacity: .55;
   transition: transform .12s, opacity .12s;
@@ -493,7 +494,7 @@ input::placeholder, textarea::placeholder { color: #B3ACC4; }
 .mood.on { opacity: 1; border-color: #C7B4F5; background: #F7F2FF; transform: translateY(-2px); box-shadow: var(--shadow-sm); }
 .diary-title-input { border: 0; border-bottom: 1.5px dashed #E6DCF2; border-radius: 0; background: transparent; font-size: 18px; font-weight: 800; padding: 10px 2px; letter-spacing: -0.03em; }
 .diary-title-input:focus { background: transparent; border-color: #C7B4F5; }
-.diary-body-input { border: 0; background: transparent; min-height: 120px; padding: 10px 2px; font-size: 14.5px; line-height: 1.75; }
+.diary-body-input { border: 0; background: transparent; min-height: 108px; padding: 10px 2px; font-size: 14.5px; line-height: 1.75; }
 .diary-body-input:focus { background: transparent; }
 
 .media-block { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line2); }
