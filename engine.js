@@ -21,7 +21,7 @@
     daily: ['가족', '아이', '애들', '예솔', '예찬', '와이프', '아내', '엄마', '아빠', '밥', '식사', '운동', '헬스', '산책', '병원', '약속', '모임', '친구', '청소', '빨래', '설거지', '쓰레기', '분리수거', '잠', '휴식', '주말', '여행', '영화', '드라마', '게임', '독서', '커피', '기분', '날씨', '하루', '오늘', '내일', '아침', '점심', '저녁']
   };
 
-  var STOP = ('그리고 그럼 그래서 그러면 그런데 근데 또한 하지만 그러나 저기 있잖아 일단 약간 진짜 정말 너무 많이 조금 좀 이거 그거 저거 이런 그런 저런 것 거 수 등 및 에서 으로 로써 부터 까지 하고 이고 이랑 랑 와 과 에게 한테 께서 우리 저는 제가 나는 내가 너는 당신 그냥 아직 벌써 다시 또 막 잘 안 못 더 가장 매우 너무나 완전 완전히 정도 이제 오늘 내일 어제 지금 여기 거기 저기 이것 저것 그것 하나 둘 셋 여러 어떤 무슨 어느 누가 뭐 왜 어떻게 언제 어디').split(/\s+/);
+  var STOP = ('그리고 그럼 그래서 그러면 그런데 근데 또한 하지만 그러나 저기 있잖아 일단 약간 진짜 정말 너무 많이 조금 좀 이거 그거 저거 이런 그런 저런 것 거 수 등 및 에서 으로 로써 부터 까지 하고 이고 이랑 랑 와 과 에게 한테 께서 우리 저는 제가 나는 내가 너는 당신 그냥 아직 벌써 다시 또 막 잘 안 못 더 가장 매우 너무나 완전 완전히 정도 이제 오늘 내일 어제 지금 여기 거기 저기 이것 저것 그것 하나 둘 셋 여러 어떤 무슨 어느 누가 뭐 왜 어떻게 언제 어디 월요일 화요일 수요일 목요일 금요일 토요일 일요일 주말').split(/\s+/);
 
   /* 카테고리를 강하게 결정하는 단어 */
   var STRONG = {
@@ -159,6 +159,9 @@
     }
     t = t.replace(/\s+/g, ' ').trim();
     for (var i = 0; i < 4; i++) t = t.replace(FILLER_HEAD, '');
+    t = t.replace(/([가-힣]{2,})해야\s*하\s*[.!?~ㅋㅎ]*$/, '$1하기');
+    t = t.replace(/(해야|해|하)\s*하고\s*[.!?~ㅋㅎ]*$/, '하기');
+    t = t.replace(/([해하가오보내주두쓰읽먹사서지니리기])고\s*[.!?~ㅋㅎ]*$/, '$1');
     t = t.replace(TRAILING, '').trim();
     t = t.replace(/[.!?,~]+$/g, '').trim();
     t = t.replace(/\s*(하는\s*거야|할\s*거야|할거야|하려고|하려고\s*해)$/g, '').trim();
@@ -306,8 +309,13 @@
     first = trimSentence(first, 34);
     var dp = parseDue(first);
     if (dp && first.indexOf(dp.matched) === 0) {
-      first = first.slice(dp.matched.length).replace(/^\s*(까지|에는|에|쯤|안에)?\s*/, '');
+      first = first.slice(dp.matched.length);
     }
+    first = first.replace(/^\s*(까지|부터|에는|에|쯤|안에|정도)\s*/, '');
+    /* 첫 절만 제목으로 (", 오늘 저녁에…" 같은 뒷절이 붙지 않게) */
+    var comma = first.search(/[,:]/);
+    if (comma > 6) first = first.slice(0, comma);
+    first = toTask(first, null);
     first = trimSentence(first, 34);
     first = first.replace(/\s*(해야\s*해|해야지|해줘|하자|할게|할\s*거야|할\s*예정이야|하기로\s*했어|해야겠다)$/, '').trim();
     if (first.length >= 8) return first;
@@ -334,8 +342,7 @@
     /* 할 일 추출 */
     var todos = [];
     var seen = {};
-    sentences.forEach(function (s) {
-      var clean = s.trim();
+    var pushTask = function (clean) {
       if (clean.replace(/\s/g, '').length < 5) return;
       if (!CUE.test(clean)) return;
       if (PAST.test(clean) && !FUTURE.test(clean)) return;
@@ -351,6 +358,18 @@
         due: dueInfo ? dueInfo.due : null,
         priority: priorityOf(clean, dueInfo ? dueInfo.due : null, base)
       });
+    };
+    sentences.forEach(function (s) {
+      var clean = s.trim();
+      /* "A하고, B하기"처럼 한 문장에 두 가지 일이 있으면 나눠 담기 */
+      var halves = clean.split(/고,\s+/);
+      if (halves.length === 2 && halves[0].length > 5 && halves[1].length > 5 &&
+          CUE.test(halves[0]) && CUE.test(halves[1])) {
+        pushTask(halves[0]);
+        pushTask(halves[1]);
+        return;
+      }
+      pushTask(clean);
     });
     todos = todos.slice(0, 8);
 
