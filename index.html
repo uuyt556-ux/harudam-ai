@@ -1,0 +1,359 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light only">
+<meta name="theme-color" content="#FBF5EF">
+<meta name="description" content="말하면 정리되는 AI 음성 메모, 할 일, 그리고 스티커·사진·목소리로 채우는 다이어리 — 하루담">
+<title>하루담 — AI 음성 메모 · 할 일 · 다이어리</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="apple-touch-icon" sizes="180x180" href="icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="하루담">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="mobile-web-app-capable" content="yes">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="stkDefs" aria-hidden="true"></div>
+
+<div class="app">
+  <header class="topbar">
+    <button class="brand" type="button" data-go="record" aria-label="하루담 홈">
+      <img src="icon-192.png" alt="" class="brand-logo">
+      <span class="brand-text"><b>하루담</b><small>HaruDam</small></span>
+    </button>
+    <button class="pass-pill" id="passPill" type="button" data-go="settings">무료 · 5회</button>
+  </header>
+
+  <main id="main">
+
+    <!-- ══════════ 1. 음성메모 ══════════ -->
+    <section class="view" id="view-record" data-view="record">
+      <div class="view-head">
+        <h1 class="view-title">오늘의 목소리</h1>
+        <p class="view-sub">말하면 정리하고, 할 일은 따로 모아 드려요.</p>
+      </div>
+
+      <div class="rec-card">
+        <div class="rec-top">
+          <span class="rec-state" id="recState"><i class="dot"></i> 대기 중</span>
+          <span class="rec-timer" id="recTimer">00:00</span>
+        </div>
+        <button class="rec-btn" id="recBtn" type="button" aria-label="녹음 시작">
+          <span class="rec-ring"></span>
+          <span class="rec-ring r2"></span>
+          <svg viewBox="0 0 24 24" class="rec-icon" aria-hidden="true"><path d="M12 15.5a3.6 3.6 0 0 0 3.6-3.6V6.1a3.6 3.6 0 1 0-7.2 0v5.8A3.6 3.6 0 0 0 12 15.5z" fill="currentColor"/><path d="M18.2 11.9a6.2 6.2 0 0 1-12.4 0M12 18.4V21M9 21h6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+          <span class="rec-stop" aria-hidden="true"></span>
+        </button>
+        <p class="rec-hint" id="recHint">버튼을 누르고 편하게 말해 보세요</p>
+        <div class="wave" id="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        <audio id="recAudio" controls hidden></audio>
+      </div>
+
+      <div class="card memo-card">
+        <div class="field-head">
+          <label class="field-label" for="memoText">메모 내용</label>
+          <span class="field-count" id="memoCount">0자</span>
+        </div>
+        <textarea id="memoText" rows="5" placeholder="녹음한 내용이 여기에 받아쓰여요. 직접 입력하거나 고쳐도 돼요."></textarea>
+        <div class="live-note hidden" id="liveNote"><i></i> 받아쓰는 중…</div>
+        <button class="btn primary wide" id="btnOrganize" type="button">✨ AI 정리하기</button>
+        <div class="memo-subactions">
+          <button class="btn ghost" id="btnSaveMemo" type="button">저장만 하기</button>
+          <button class="btn ghost" id="btnClearMemo" type="button">지우기</button>
+        </div>
+      </div>
+
+      <div class="result hidden" id="organizeResult"></div>
+
+      <div class="section-head"><h2>최근 메모</h2><span id="memoTotal"></span></div>
+      <div class="memo-list" id="memoList"></div>
+    </section>
+
+    <!-- ══════════ 2. 할 일 ══════════ -->
+    <section class="view" id="view-todo" data-view="todo">
+      <div class="view-head">
+        <h1 class="view-title">할 일</h1>
+        <p class="view-sub" id="todoSub">오늘 할 일을 가볍게 정리해 봐요.</p>
+      </div>
+
+      <div class="card add-card">
+        <div class="add-input">
+          <input id="todoInput" type="text" placeholder="할 일을 적고 Enter" autocomplete="off">
+          <button class="btn primary round" id="todoAdd" type="button" aria-label="할 일 추가">＋</button>
+        </div>
+        <div class="add-row">
+          <label class="mini-field"><span>우선순위</span>
+            <select id="todoPriority">
+              <option value="normal">보통</option>
+              <option value="urgent">긴급</option>
+              <option value="relaxed">여유</option>
+            </select>
+          </label>
+          <label class="mini-field"><span>기한</span><input id="todoDue" type="date"></label>
+        </div>
+      </div>
+
+      <div class="chips filter-chips" id="todoFilters">
+        <button class="chip on" data-filter="today">오늘</button>
+        <button class="chip" data-filter="upcoming">예정</button>
+        <button class="chip" data-filter="all">전체</button>
+        <button class="chip" data-filter="done">완료</button>
+      </div>
+      <div class="todo-progress" id="todoProgress"></div>
+      <div class="todo-list" id="todoList"></div>
+    </section>
+
+    <!-- ══════════ 3. 다이어리 ══════════ -->
+    <section class="view" id="view-diary" data-view="diary">
+      <div class="view-head diary-head">
+        <div>
+          <h1 class="view-title">다이어리</h1>
+          <p class="view-sub">스티커·사진·목소리로 오늘을 담아 두세요.</p>
+        </div>
+        <button class="btn primary sm" id="btnNewDiary" type="button">＋ 일기</button>
+      </div>
+
+      <div class="seg" id="diarySeg">
+        <button class="on" data-seg="calendar" type="button">📅 달력</button>
+        <button data-seg="timeline" type="button">📜 타임라인</button>
+      </div>
+
+      <div class="card cal-card" id="calendarCard">
+        <div class="cal-head">
+          <button class="icon-btn" id="calPrev" type="button" aria-label="이전 달">‹</button>
+          <b id="calTitle">2026년 12월</b>
+          <button class="icon-btn" id="calNext" type="button" aria-label="다음 달">›</button>
+        </div>
+        <div class="cal-dow"><span>월</span><span>화</span><span>수</span><span>목</span><span>금</span><span>토</span><span>일</span></div>
+        <div class="cal-grid" id="calGrid"></div>
+        <div class="cal-legend"><span><i class="lg-dot"></i> 일기</span><span><i class="lg-dot sticker"></i> 스티커</span><span><i class="lg-dot photo"></i> 사진</span></div>
+      </div>
+
+      <div class="day-panel" id="dayPanel"></div>
+      <div class="timeline hidden" id="timeline"></div>
+    </section>
+
+    <!-- ══════════ 4. 보관함 ══════════ -->
+    <section class="view" id="view-archive" data-view="archive">
+      <div class="view-head">
+        <h1 class="view-title">보관함</h1>
+        <p class="view-sub">지난 메모와 일기를 한 곳에서 찾아보세요.</p>
+      </div>
+
+      <div class="search-box">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16 16l4.2 4.2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        <input id="searchInput" type="search" placeholder="메모·일기·할 일 검색" autocomplete="off">
+        <button class="search-clear hidden" id="searchClear" type="button" aria-label="지우기">✕</button>
+      </div>
+
+      <div class="chips" id="archiveCats">
+        <button class="chip on" data-cat="all">전체</button>
+        <button class="chip" data-cat="work">업무</button>
+        <button class="chip" data-cat="idea">아이디어</button>
+        <button class="chip" data-cat="shopping">쇼핑</button>
+        <button class="chip" data-cat="daily">일상</button>
+        <button class="chip" data-cat="diary">다이어리</button>
+        <button class="chip" data-cat="todo">할 일</button>
+      </div>
+
+      <div class="stat-row" id="archiveStats"></div>
+      <div class="archive-list" id="archiveList"></div>
+
+      <div class="card export-card">
+        <div class="card-h"><span class="card-ico">🗂️</span><div><h3>내보내기 · 백업</h3><p>내 기록은 이 기기에만 저장돼요. 파일로 받아 두세요.</p></div></div>
+        <div class="export-row">
+          <button class="btn soft" id="exportTxt" type="button">📄 텍스트(.txt)</button>
+          <button class="btn soft" id="exportJson" type="button">💾 백업(.json)</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ══════════ 5. 설정 ══════════ -->
+    <section class="view" id="view-settings" data-view="settings">
+      <div class="view-head">
+        <h1 class="view-title">설정</h1>
+        <p class="view-sub">AI 연결과 이용권을 관리해요.</p>
+      </div>
+
+      <div class="card profile-card">
+        <img src="icon-192.png" alt="" class="profile-logo">
+        <div class="profile-body">
+          <label class="field-label" for="nickname">내 이름</label>
+          <input id="nickname" type="text" placeholder="닉네임" maxlength="12">
+          <p class="fine">일기 인사말과 내보내기에 쓰여요.</p>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-h"><span class="card-ico">🤖</span><div><h3>Gemini AI 연결</h3><p>내 API 키로 더 똑똑하게 정리해요. 키가 없어도 기본 정리는 무료로 돌아가요.</p></div></div>
+        <div class="key-row">
+          <input id="apiKey" type="password" placeholder="AIza…" autocomplete="off" spellcheck="false">
+          <button class="icon-btn" id="keyToggle" type="button" aria-label="키 보기">👁</button>
+        </div>
+        <div class="row-btns">
+          <button class="btn primary" id="btnSaveKey" type="button">저장</button>
+          <button class="btn soft" id="btnTestKey" type="button">연결 테스트</button>
+          <button class="btn ghost" id="btnClearKey" type="button">삭제</button>
+        </div>
+        <p class="key-status" id="keyStatus">아직 연결하지 않았어요.</p>
+        <p class="fine">키는 이 기기 브라우저에만 저장되고 서버로 보내지 않아요. <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">무료 키 발급받기 ↗</a></p>
+      </div>
+
+      <div class="card pass-card" id="passCard">
+        <div class="card-h"><span class="card-ico">🎟️</span><div><h3>내 이용권</h3><p id="passDesc">무료 회원 · 오늘 AI 정리 5회</p></div></div>
+        <div class="quota-bar"><i id="quotaFill"></i></div>
+        <p class="fine" id="quotaText"></p>
+        <div class="plans" id="planList"></div>
+        <div class="voucher-row">
+          <input id="voucherInput" type="text" placeholder="HD-M-XXXXX" maxlength="12" autocomplete="off" autocapitalize="characters" spellcheck="false">
+          <button class="btn primary" id="btnVoucher" type="button">등록</button>
+        </div>
+        <p class="voucher-msg" id="voucherMsg">입금 후 받은 이용권 코드를 넣으면 바로 열려요.</p>
+      </div>
+
+      <div class="card">
+        <div class="card-h"><span class="card-ico">💾</span><div><h3>데이터</h3><p id="dataSummary">메모 0 · 할 일 0 · 일기 0</p></div></div>
+        <div class="row-btns">
+          <button class="btn soft" id="btnBackup" type="button">백업 내보내기</button>
+          <button class="btn soft" id="btnRestore" type="button">백업 가져오기</button>
+          <button class="btn danger-ghost" id="btnWipe" type="button">전체 삭제</button>
+        </div>
+        <input type="file" id="restoreFile" accept="application/json,.json" hidden>
+      </div>
+
+      <div class="card about-card">
+        <div class="about-brand"><img src="icon-192.png" alt=""><div><b>하루담</b><span>HaruDam · v<span id="appVersion">1.0.0</span></span></div></div>
+        <p class="fine">말로 남기고, 예쁘게 꾸미는 나만의 하루 기록.</p>
+        <div class="about-links">
+          <a href="privacy.html">개인정보처리방침</a>
+          <span>·</span>
+          <a href="mailto:uuyt556@gmail.com">문의 uuyt556@gmail.com</a>
+        </div>
+        <p class="fine center">ⓒ 2026 원철프로그램연구소</p>
+      </div>
+    </section>
+  </main>
+
+  <nav class="tabbar" id="tabbar" aria-label="주요 메뉴">
+    <button class="tab on" data-go="record" type="button">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.2a3.4 3.4 0 0 0 3.4-3.4V6a3.4 3.4 0 1 0-6.8 0v5.8A3.4 3.4 0 0 0 12 15.2z" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M18 11.8a6 6 0 0 1-12 0M12 18v3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      <span>음성메모</span>
+    </button>
+    <button class="tab" data-go="todo" type="button">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M7.5 12.2l2.6 2.6 5.6-5.6" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span class="tab-badge hidden" id="tabTodoBadge"></span>
+      <span>할 일</span>
+    </button>
+    <button class="tab" data-go="diary" type="button">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.8h11.5A2.5 2.5 0 0 1 20 6.3v13.4a.5.5 0 0 1-.8.4L17 18.4l-2.2 1.7a.5.5 0 0 1-.6 0L12 18.4l-2.2 1.7a.5.5 0 0 1-.6 0L7 18.4l-2.2 1.7a.5.5 0 0 1-.8-.4V6.3A2.5 2.5 0 0 1 6.5 3.8z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M8 8.5h8M8 12h5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+      <span>다이어리</span>
+    </button>
+    <button class="tab" data-go="archive" type="button">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.6" y="4.5" width="16.8" height="4.2" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M5.2 8.7v9.3a1.8 1.8 0 0 0 1.8 1.8h10a1.8 1.8 0 0 0 1.8-1.8V8.7" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M10 12.4h4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+      <span>보관함</span>
+    </button>
+    <button class="tab" data-go="settings" type="button">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.1" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M19.3 14.4a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.84 2.84l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.84-2.84l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.56-1.1 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.84-2.84l.06.06a1.7 1.7 0 0 0 1.87.34H9a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.84 2.84l-.06.06a1.7 1.7 0 0 0-.34 1.87V9a1.7 1.7 0 0 0 1.56 1.03H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.6 1.37z" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>
+      <span>설정</span>
+    </button>
+  </nav>
+</div>
+
+<!-- ══════════ 일기 작성 시트 ══════════ -->
+<div class="sheet-backdrop" id="sheetBackdrop" hidden></div>
+<section class="sheet" id="diarySheet" hidden aria-label="일기 쓰기">
+  <div class="sheet-grip"></div>
+  <header class="sheet-head">
+    <button class="icon-btn" id="sheetClose" type="button" aria-label="닫기">✕</button>
+    <b id="sheetTitle">오늘의 일기</b>
+    <button class="btn primary sm" id="sheetSave" type="button">저장</button>
+  </header>
+  <div class="sheet-body">
+    <div class="diary-meta">
+      <label class="mini-field"><span>날짜</span><input id="dDate" type="date"></label>
+      <div class="mini-field grow"><span>오늘 기분</span>
+        <div class="mood-row" id="moodRow">
+          <button type="button" class="mood" data-mood="😊">😊</button>
+          <button type="button" class="mood" data-mood="🥰">🥰</button>
+          <button type="button" class="mood" data-mood="😌">😌</button>
+          <button type="button" class="mood" data-mood="😐">😐</button>
+          <button type="button" class="mood" data-mood="😪">😪</button>
+          <button type="button" class="mood" data-mood="😢">😢</button>
+        </div>
+      </div>
+    </div>
+    <input id="dTitle" class="diary-title-input" type="text" placeholder="오늘의 제목" maxlength="40">
+    <textarea id="dBody" class="diary-body-input" rows="6" placeholder="오늘은 어떤 하루였나요?"></textarea>
+
+    <div class="media-block">
+      <div class="block-head"><b>📷 사진</b><span class="fine">1280px로 자동 압축돼요</span></div>
+      <div class="photo-strip" id="photoStrip"></div>
+      <button class="btn soft sm" id="btnAddPhoto" type="button">＋ 사진 추가</button>
+      <input type="file" id="photoInput" accept="image/*" multiple hidden>
+    </div>
+
+    <div class="media-block">
+      <div class="block-head"><b>🎙️ 음성 일기</b><span class="fine" id="dAudioState">최대 3분</span></div>
+      <div class="audio-row">
+        <button class="btn soft sm" id="btnDiaryRec" type="button">● 녹음</button>
+        <audio id="dAudio" controls hidden></audio>
+        <button class="btn ghost sm hidden" id="btnAudioDel" type="button">삭제</button>
+      </div>
+    </div>
+
+    <div class="media-block sticker-block">
+      <div class="block-head"><b>✨ 스티커</b><span class="fine" id="stickerCount">0개</span></div>
+      <div class="picked-stickers" id="pickedStickers"></div>
+      <div class="sticker-tabs" id="stickerTabs"></div>
+      <div class="sticker-grid" id="stickerGrid"></div>
+    </div>
+  </div>
+</section>
+
+<!-- ══════════ 결제 모달 ══════════ -->
+<div class="modal-backdrop" id="payBackdrop" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="payTitle">
+    <button class="icon-btn modal-x" id="payClose" type="button" aria-label="닫기">✕</button>
+    <h2 id="payTitle">이용권 결제</h2>
+    <p class="modal-plan" id="payPlan"></p>
+    <div class="pay-amount"><b id="payAmount">4,900</b><span>원</span></div>
+    <div class="bank-box">
+      <div class="bank-row"><span>은행</span><b>카카오뱅크</b></div>
+      <div class="bank-row"><span>계좌</span><b id="bankAccount">3333-06-3329778</b><button class="btn ghost xs" id="copyAccount" type="button">복사</button></div>
+      <div class="bank-row"><span>예금주</span><b>이원철</b></div>
+    </div>
+    <ol class="pay-steps">
+      <li>위 계좌로 <b id="payAmount2">4,900원</b>을 입금해 주세요.</li>
+      <li>입금자명과 앱 닉네임을 <a href="mailto:uuyt556@gmail.com">uuyt556@gmail.com</a>으로 보내 주세요.</li>
+      <li>확인 후 <b>이용권 코드</b>를 보내 드려요. 설정 → 이용권 등록에 넣으면 바로 열려요.</li>
+    </ol>
+    <p class="fine center">영업일 기준 1일 이내 · 자동 결제 없음</p>
+  </div>
+</div>
+
+<!-- ══════════ 메모 상세 시트 ══════════ -->
+<div class="sheet-backdrop" id="memoBackdrop" hidden></div>
+<section class="sheet" id="memoSheet" hidden aria-label="메모 상세">
+  <div class="sheet-grip"></div>
+  <header class="sheet-head">
+    <button class="icon-btn" id="memoSheetClose" type="button" aria-label="닫기">✕</button>
+    <b>메모</b>
+    <button class="btn danger-ghost sm" id="memoDelete" type="button">삭제</button>
+  </header>
+  <div class="sheet-body" id="memoSheetBody"></div>
+</section>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script src="stickers.js"></script>
+<script src="engine.js"></script>
+<script src="ai.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,1742 @@
+/* ============================================================
+   하루담 HaruDam — app
+   음성메모 · 할 일 · 다이어리(스티커/사진/음성) · 보관함 · 설정
+   모든 기록은 이 기기(브라우저)에만 저장됩니다.
+   ============================================================ */
+(function () {
+  'use strict';
+
+  var APP = { name: '하루담', en: 'HaruDam', version: '1.0.0', contact: 'uuyt556@gmail.com' };
+  var ST = window.HDStickers;
+  var ENG = window.HDEngine;
+
+  var FREE_LIMIT = 5;
+  var K = {
+    state: 'harudam.state.v1',
+    pass: 'harudam.pass',
+    quota: 'harudam.quota',
+    used: 'harudam.usedCodes',
+    key: 'harudam.apiKey',
+    nick: 'harudam.nickname'
+  };
+  var PLANS = {
+    monthly: { id: 'monthly', name: '월간 이용권', price: 4900, unit: '월', cycle: '한 달 · 자동결제 없음', months: 1, badge: '' },
+    annual: { id: 'annual', name: '연간 이용권', price: 39000, unit: '년', cycle: '12개월 · 월 3,250원꼴', months: 12, badge: '가장 인기' },
+    lifetime: { id: 'lifetime', name: '평생 이용권', price: 69000, unit: '1회', cycle: '평생 · 추가 결제 없음', months: 0, badge: '한 번이면 끝' }
+  };
+  var BANK = { bank: '카카오뱅크', account: '3333-06-3329778', holder: '이원철' };
+  var VOUCHER = {
+    alpha: 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789',
+    salt: 'HARUDAM-2026',
+    prefix: {
+      M: { plan: 'monthly', label: '월간 이용권' },
+      Y: { plan: 'annual', label: '연간 이용권' },
+      L: { plan: 'lifetime', label: '평생 이용권' },
+      F: { plan: 'monthly', label: '무료 체험 이용권(1개월)' }
+    }
+  };
+
+  /* ─────────── 저장소 ─────────── */
+  function get(k, d) {
+    try { var raw = localStorage.getItem(k); return raw == null ? d : JSON.parse(raw); }
+    catch (e) { return d; }
+  }
+  function set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+  function $(s, root) { return (root || document).querySelector(s); }
+  function $$(s, root) { return Array.prototype.slice.call((root || document).querySelectorAll(s)); }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function uid() { return 'h' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
+  function todayStr() { return ENG.ymd(new Date()); }
+  function nowISO() { return new Date().toISOString(); }
+  function pad2(n) { return ('0' + n).slice(-2); }
+  function fmtDate(iso) {
+    var d = new Date(iso); return d.getFullYear() + '. ' + (d.getMonth() + 1) + '. ' + d.getDate() + '.';
+  }
+  function fmtDateTime(iso) {
+    var d = new Date(iso);
+    return fmtDate(iso) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+  }
+  function fmtDuration(sec) {
+    sec = Math.max(0, Math.round(sec || 0));
+    return pad2(Math.floor(sec / 60)) + ':' + pad2(sec % 60);
+  }
+  function won(n) { return Number(n || 0).toLocaleString('ko-KR'); }
+  function addMonths(date, n) {
+    var d = new Date(date.getTime()); var day = d.getDate();
+    d.setDate(1); d.setMonth(d.getMonth() + n);
+    var last = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+    d.setDate(Math.min(day, last)); return d;
+  }
+  function daysLeft(iso) {
+    if (!iso) return null;
+    return Math.max(0, Math.ceil((new Date(iso).getTime() - Date.now()) / 86400000));
+  }
+  function toast(msg, bad, ms) {
+    var t = $('#toast'); if (!t) return;
+    t.textContent = msg;
+    t.classList.toggle('bad', !!bad);
+    t.classList.add('show');
+    clearTimeout(toast._t);
+    toast._t = setTimeout(function () { t.classList.remove('show'); }, ms || (bad ? 4400 : 2400));
+  }
+
+  /* ─────────── IndexedDB (사진·음성) ─────────── */
+  var DB = { p: null };
+  function idb() {
+    if (DB.p) return DB.p;
+    DB.p = new Promise(function (resolve, reject) {
+      if (!window.indexedDB) return reject(new Error('no-idb'));
+      var req = indexedDB.open('harudam-media', 1);
+      req.onupgradeneeded = function () {
+        var db = req.result;
+        if (!db.objectStoreNames.contains('media')) db.createObjectStore('media', { keyPath: 'id' });
+      };
+      req.onsuccess = function () { resolve(req.result); };
+      req.onerror = function () { reject(req.error); };
+    });
+    return DB.p;
+  }
+  async function mediaPut(rec) {
+    var db = await idb();
+    return new Promise(function (resolve, reject) {
+      var tx = db.transaction('media', 'readwrite');
+      tx.objectStore('media').put(rec);
+      tx.oncomplete = function () { resolve(rec.id); };
+      tx.onerror = function () { reject(tx.error); };
+    });
+  }
+  async function mediaGet(id) {
+    if (!id) return null;
+    var db = await idb();
+    return new Promise(function (resolve) {
+      var tx = db.transaction('media', 'readonly');
+      var rq = tx.objectStore('media').get(id);
+      rq.onsuccess = function () { resolve(rq.result || null); };
+      rq.onerror = function () { resolve(null); };
+    });
+  }
+  async function mediaDel(id) {
+    if (!id) return;
+    var db = await idb();
+    return new Promise(function (resolve) {
+      var tx = db.transaction('media', 'readwrite');
+      tx.objectStore('media').delete(id);
+      tx.oncomplete = function () { resolve(); };
+      tx.onerror = function () { resolve(); };
+    });
+  }
+  var mediaCache = {};
+
+  /* ─────────── 상태 ─────────── */
+  var state = {
+    view: 'record',
+    memos: [],
+    todos: [],
+    diary: [],
+    apiKey: get(K.key, '') || '',
+    nickname: get(K.nick, '') || '',
+    pass: null,
+    organize: null,
+    lastMemoText: '',
+    todoFilter: 'today',
+    archiveCat: 'all',
+    query: '',
+    calMonth: new Date(new Date().getFullYear(), new Date().getMonth(), 1),
+    selectedDate: todayStr(),
+    diarySeg: 'calendar',
+    editing: null,
+    editTab: 'summary',
+    payPlan: 'monthly'
+  };
+
+  function loadState() {
+    var s = get(K.state, null);
+    if (s && typeof s === 'object') {
+      state.memos = Array.isArray(s.memos) ? s.memos : [];
+      state.todos = Array.isArray(s.todos) ? s.todos : [];
+      state.diary = Array.isArray(s.diary) ? s.diary : [];
+    }
+    state.pass = loadPass();
+  }
+  function saveState() {
+    set(K.state, { memos: state.memos, todos: state.todos, diary: state.diary, savedAt: nowISO() });
+  }
+
+  /* ─────────── 이용권 ─────────── */
+  function loadPass() {
+    var p = get(K.pass, null);
+    if (!p || !p.plan || !PLANS[p.plan]) return null;
+    if (p.expiresAt && new Date(p.expiresAt).getTime() < Date.now()) { localStorage.removeItem(K.pass); return null; }
+    return p;
+  }
+  function isPremium() { return !!state.pass; }
+  function vHash(str) {
+    var h = 2166136261;
+    for (var i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
+    return h >>> 0;
+  }
+  function vCheck(prefix, payload) {
+    var h = vHash('HD|' + prefix + '|' + payload + '|' + VOUCHER.salt);
+    return VOUCHER.alpha[h % 32] + VOUCHER.alpha[(h >>> 5) % 32];
+  }
+  function parseVoucher(raw) {
+    var code = String(raw || '').toUpperCase().replace(/\s+/g, '');
+    var m = code.match(/^HD-([MYLF])-([A-Z0-9]{3})([A-Z0-9]{2})$/);
+    if (!m) return { ok: false, msg: '이용권 코드 형식이 아니에요. (예: HD-M-XXXXX)' };
+    if (vCheck(m[1], m[2]) !== m[3]) return { ok: false, msg: '코드를 다시 확인해 주세요. 한 글자만 달라도 열리지 않아요.' };
+    var meta = VOUCHER.prefix[m[1]];
+    return { ok: true, code: code, plan: meta.plan, label: meta.label };
+  }
+  function activatePass(planId, code, note) {
+    var plan = PLANS[planId] || PLANS.monthly;
+    var now = new Date();
+    var pass = {
+      plan: plan.id, code: code || '',
+      activatedAt: now.toISOString(),
+      expiresAt: plan.months ? addMonths(now, plan.months).toISOString() : null,
+      note: note || ''
+    };
+    state.pass = pass;
+    set(K.pass, pass);
+    if (code) {
+      var used = get(K.used, []) || [];
+      if (used.indexOf(code) === -1) used.push(code);
+      set(K.used, used.slice(-120));
+    }
+    syncPassUI();
+    return pass;
+  }
+
+  /* ─────────── 무료 AI 정리 횟수 ─────────── */
+  function quota() {
+    var q = get(K.quota, null);
+    if (!q || q.date !== todayStr()) q = { date: todayStr(), count: 0 };
+    return q;
+  }
+  function quotaLeft() { return Math.max(0, FREE_LIMIT - quota().count); }
+  function useQuota() {
+    var q = quota(); q.count += 1; set(K.quota, q); syncPassUI();
+  }
+  function syncPassUI() {
+    var pill = $('#passPill');
+    var left = quotaLeft();
+    if (isPremium()) {
+      var p = PLANS[state.pass.plan];
+      var d = daysLeft(state.pass.expiresAt);
+      pill.classList.add('on');
+      pill.textContent = p.name.replace(' 이용권', '') + (d == null ? ' · 평생' : ' · D-' + d);
+      $('#passDesc').textContent = p.name + (d == null ? ' · 평생 이용' : ' · ' + d + '일 남음');
+    } else {
+      pill.classList.remove('on');
+      pill.textContent = '무료 · AI ' + left + '회';
+      $('#passDesc').textContent = '무료 회원 · 오늘 AI 정리 ' + left + '회 남음';
+    }
+    var q = quota();
+    var used = Math.min(FREE_LIMIT, q.count);
+    $('#quotaFill').style.width = (isPremium() ? 100 : (used / FREE_LIMIT * 100)) + '%';
+    $('#quotaText').textContent = isPremium()
+      ? 'AI 정리 무제한 · 다이어리 무제한'
+      : '오늘 ' + used + ' / ' + FREE_LIMIT + '회 사용 · 다이어리는 무제한';
+    renderPlans();
+    renderDataSummary();
+  }
+  function renderPlans() {
+    var box = $('#planList'); if (!box) return;
+    box.innerHTML = Object.keys(PLANS).map(function (id) {
+      var p = PLANS[id];
+      return '<button type="button" class="plan ' + (id === 'annual' ? 'pop' : '') + '" data-plan="' + id + '">' +
+        '<div><b>' + p.name + '</b>' + (p.badge ? ' <span class="p-badge">' + p.badge + '</span>' : '') +
+        '<span class="p-cycle">' + p.cycle + '</span></div>' +
+        '<span class="p-price">' + won(p.price) + '원<small> / ' + p.unit + '</small></span></button>';
+    }).join('');
+  }
+
+  /* ─────────── 라우팅 ─────────── */
+  function go(view, opts) {
+    if (!view) view = 'record';
+    if (['record', 'todo', 'diary', 'archive', 'settings'].indexOf(view) === -1) view = 'record';
+    state.view = view;
+    $$('.view').forEach(function (v) { v.classList.toggle('on', v.id === 'view-' + view); });
+    $$('.tab').forEach(function (t) { t.classList.toggle('on', t.getAttribute('data-go') === view); });
+    try { if (location.hash !== '#' + view) history.replaceState(null, '', '#' + view); } catch (e) {}
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (view === 'todo') renderTodos();
+    if (view === 'diary') renderDiary();
+    if (view === 'archive') renderArchive();
+    if (view === 'settings') renderSettings();
+    if (opts && opts.memo) openMemo(opts.memo);
+  }
+
+  /* ─────────── 녹음 ─────────── */
+  var rec = {
+    active: false, kind: 'memo', mr: null, chunks: [], stream: null,
+    startedAt: 0, timer: null, sr: null, listening: false,
+    baseText: '', finalText: '', audio: null, duration: 0, stopping: false
+  };
+
+  function pickMime() {
+    var list = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus', 'audio/mpeg'];
+    if (!window.MediaRecorder) return '';
+    for (var i = 0; i < list.length; i++) {
+      try { if (MediaRecorder.isTypeSupported(list[i])) return list[i]; } catch (e) {}
+    }
+    return '';
+  }
+
+  function startRecognition() {
+    var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) {
+      $('#recHint').textContent = '이 브라우저는 실시간 받아쓰기가 안 돼요. 직접 입력해 주세요.';
+      return;
+    }
+    try {
+      var sr = new SR();
+      sr.lang = 'ko-KR';
+      sr.continuous = true;
+      sr.interimResults = true;
+      sr.maxAlternatives = 1;
+      rec.baseText = ($('#memoText').value || '').trim();
+      rec.finalText = '';
+      sr.onstart = function () { rec.listening = true; };
+      sr.onresult = function (ev) {
+        var interim = '';
+        for (var i = ev.resultIndex; i < ev.results.length; i++) {
+          var r = ev.results[i];
+          if (r.isFinal) rec.finalText += r[0].transcript + ' ';
+          else interim += r[0].transcript;
+        }
+        var txt = (rec.baseText ? rec.baseText + ' ' : '') + rec.finalText;
+        $('#memoText').value = txt.replace(/\s+/g, ' ').trim();
+        updateMemoCount();
+        var ln = $('#liveNote');
+        if (interim) { ln.classList.remove('hidden'); ln.innerHTML = '<i></i> ' + esc(interim); }
+        else ln.classList.add('hidden');
+      };
+      sr.onerror = function (ev) {
+        rec.listening = false;
+        if (ev && (ev.error === 'not-allowed' || ev.error === 'service-not-allowed')) {
+          $('#recHint').textContent = '마이크·음성 인식 권한이 필요해요. 브라우저 설정에서 허용해 주세요.';
+        } else if (ev && ev.error === 'network') {
+          $('#recHint').textContent = '받아쓰기는 인터넷이 필요해요. 녹음은 계속되고 있어요.';
+        }
+      };
+      sr.onend = function () {
+        rec.listening = false;
+        if (rec.active && rec.kind === 'memo') {
+          try { sr.start(); } catch (e) {}
+        }
+      };
+      rec.sr = sr;
+      sr.start();
+    } catch (e) { rec.sr = null; }
+  }
+  function stopRecognition() {
+    if (rec.sr) {
+      try { rec.sr.onend = null; rec.sr.stop(); } catch (e) {}
+      rec.sr = null;
+    }
+    rec.listening = false;
+    var ln = $('#liveNote'); if (ln) ln.classList.add('hidden');
+  }
+
+  async function startRecording(kind) {
+    if (rec.active) return;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      toast('이 브라우저에서는 녹음을 쓸 수 없어요. 텍스트로 입력해 주세요.', true);
+      return;
+    }
+    var stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    } catch (e) {
+      toast('마이크 권한을 허용해 주세요.', true);
+      return;
+    }
+    var mime = pickMime();
+    var mr;
+    try {
+      mr = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+    } catch (e) {
+      try { mr = new MediaRecorder(stream); } catch (e2) { toast('녹음을 시작하지 못했어요.', true); return; }
+    }
+    rec.active = true;
+    rec.kind = kind;
+    rec.chunks = [];
+    rec.stream = stream;
+    rec.mr = mr;
+    rec.startedAt = Date.now();
+    rec.duration = 0;
+    rec.stopping = false;
+    mr.ondataavailable = function (ev) { if (ev.data && ev.data.size) rec.chunks.push(ev.data); };
+    mr.onstop = async function () {
+      var type = mr.mimeType || mime || 'audio/webm';
+      var blob = new Blob(rec.chunks, { type: type });
+      rec.audio = { data: await blobToDataURL(blob), mime: type, duration: Math.round((Date.now() - rec.startedAt) / 1000), size: blob.size };
+      // stream 정리
+      try { stream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) {}
+      onRecordingReady(rec.kind, rec.audio);
+      rec.active = false; rec.mr = null; rec.stream = null;
+    };
+
+    if (kind === 'memo') {
+      $('#recState').innerHTML = '<i class="dot"></i> 녹음 중';
+      $('#recHint').textContent = '말하는 대로 받아쓰고 있어요';
+      $('.rec-card').classList.add('recording');
+      $('#recBtn').setAttribute('aria-label', '녹음 정지');
+      $('#liveNote').classList.remove('hidden');
+      startRecognition();
+    } else {
+      $('#btnDiaryRec').classList.add('recording');
+      $('#btnDiaryRec').textContent = '■ 정지';
+      $('#dAudioState').textContent = '녹음 중…';
+    }
+
+    rec.timer = setInterval(function () {
+      var sec = Math.floor((Date.now() - rec.startedAt) / 1000);
+      rec.duration = sec;
+      if (kind === 'memo') $('#recTimer').textContent = fmtDuration(sec);
+      else $('#dAudioState').textContent = '녹음 중 ' + fmtDuration(sec);
+      var limit = kind === 'memo' ? 600 : 180;
+      if (sec >= limit) { toast('최대 ' + (limit / 60) + '분까지 녹음돼요.', true); stopRecording(); }
+    }, 250);
+
+    mr.start(250);
+  }
+
+  function stopRecording() {
+    if (!rec.active) return;
+    rec.stopping = true;
+    try { if (rec.mr && rec.mr.state !== 'inactive') rec.mr.stop(); } catch (e) {}
+    clearInterval(rec.timer);
+    if (rec.kind === 'memo') {
+      stopRecognition();
+      $('#recState').innerHTML = '<i class="dot"></i> 대기 중';
+      $('#recTimer').textContent = '00:00';
+      $('#recHint').textContent = '녹음을 마쳤어요. AI로 정리해 보세요.';
+      $('.rec-card').classList.remove('recording');
+      $('#recBtn').setAttribute('aria-label', '녹음 시작');
+    } else {
+      $('#btnDiaryRec').classList.remove('recording');
+      $('#btnDiaryRec').textContent = '● 녹음';
+      $('#dAudioState').textContent = '음성 일기 첨부됨';
+    }
+  }
+
+  function onRecordingReady(kind, audio) {
+    if (kind === 'memo') {
+      var a = $('#recAudio');
+      a.src = audio.data;
+      a.hidden = false;
+      $('#recHint').textContent = '녹음 완료 · ' + fmtDuration(audio.duration);
+    } else {
+      var ed = state.editing;
+      if (!ed) return;
+      ed.audio = { id: null, data: audio.data, mime: audio.mime, duration: audio.duration };
+      renderEditorAudio();
+    }
+  }
+
+  function blobToDataURL(blob) {
+    return new Promise(function (resolve, reject) {
+      var fr = new FileReader();
+      fr.onload = function () { resolve(fr.result); };
+      fr.onerror = function () { reject(fr.error); };
+      fr.readAsDataURL(blob);
+    });
+  }
+
+  function updateMemoCount() {
+    var n = ($('#memoText').value || '').length;
+    $('#memoCount').textContent = n + '자';
+  }
+
+  /* ─────────── AI 정리 ─────────── */
+  async function organizeMemo() {
+    var text = ($('#memoText').value || '').trim();
+    if (text.length < 5 && !rec.audio) { toast('정리할 내용을 먼저 말하거나 적어 주세요.', true); return; }
+    if (!text) text = '(음성 메모)';
+    var btn = $('#btnOrganize');
+    btn.disabled = true;
+    btn.textContent = '✨ 정리하는 중…';
+    var result, note = '';
+    try {
+      if (state.apiKey) {
+        if (!isPremium() && quotaLeft() <= 0) {
+          result = ENG.analyze(text);
+          note = '오늘 무료 AI 정리 ' + FREE_LIMIT + '회를 다 써서 기본 정리로 처리했어요. 이용권을 등록하면 무제한이에요.';
+        } else {
+          try {
+            var r = await window.HDGemini.organize(state.apiKey, text, todayStr());
+            result = ENG.normalizeGemini(r.data, text);
+            result.model = r.model;
+            useQuota();
+          } catch (e) {
+            result = ENG.analyze(text);
+            result.mode = 'rule';
+            note = /timeout/.test(e.message)
+              ? 'AI 응답이 15초를 넘어 기본 정리로 처리했어요. (결과는 그대로 사용할 수 있어요)'
+              : 'AI 연결에 실패해 기본 정리로 처리했어요. ' + e.message;
+          }
+        }
+      } else {
+        result = ENG.analyze(text);
+        result.mode = 'rule';
+        note = 'Gemini 키를 연결하면 더 정확하게 정리해요. 지금은 기본 정리로 처리했어요.';
+      }
+      result.text = text;
+      result.note = note;
+      result.createdAt = nowISO();
+      result.todos.forEach(function (t) { t.added = false; });
+      var added = addTodosFromResult(result);
+      state.organize = result;
+      renderResult(result, added);
+      toast(result.mode === 'gemini' ? 'AI가 정리했어요 ✨ 할 일 ' + added + '개를 담았어요' : '기본 정리 완료 · 할 일 ' + added + '개를 담았어요');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '✨ AI 정리하기';
+    }
+  }
+
+  function addTodosFromResult(result) {
+    var added = 0;
+    (result.todos || []).forEach(function (t) {
+      var key = String(t.text || '').replace(/\s/g, '');
+      if (!key) return;
+      var dup = state.todos.some(function (x) { return !x.done && String(x.text).replace(/\s/g, '') === key; });
+      if (dup) { t.added = true; return; }
+      state.todos.unshift({
+        id: uid(), text: t.text, due: t.due || null, priority: t.priority || 'normal',
+        done: false, createdAt: nowISO(), source: 'ai'
+      });
+      t.added = true;
+      added++;
+    });
+    if (added) { saveState(); renderTodos(); renderBadge(); }
+    return added;
+  }
+
+  function renderResult(result, added) {
+    var box = $('#organizeResult');
+    var cat = ENG.catMeta(result.category);
+    var label = result.mode === 'gemini'
+      ? 'AI 정리 · ' + esc((result.model || 'Gemini').replace('gemini-', ''))
+      : '기본 정리' + (navigator.onLine === false ? ' · 오프라인' : '');
+    var tabs = [
+      ['summary', '요약'],
+      ['minutes', '회의록'],
+      ['blog', '블로그 초안']
+    ];
+    box.classList.remove('hidden');
+    box.innerHTML = '<div class="res-card">' +
+      '<div class="res-top"><span class="res-badge ' + (result.mode === 'gemini' ? '' : 'rule') + '">' + label + '</span>' +
+      '<span class="fine" style="margin:0">' + result.wordCount + '단어 · ' + result.sentenceCount + '문장</span></div>' +
+      '<h3 class="res-title">' + esc(result.title) + '</h3>' +
+      '<div class="res-tags"><span class="res-tag">' + cat.emoji + ' ' + esc(cat.name) + '</span>' +
+      (result.tags || []).map(function (t) { return '<span class="res-tag">#' + esc(t) + '</span>'; }).join('') + '</div>' +
+      (result.note ? '<p class="fine">' + esc(result.note) + '</p>' : '') +
+      '<div class="res-tabs" id="resTabs">' + tabs.map(function (t, i) {
+        return '<button type="button" data-rtab="' + t[0] + '" class="' + (i === 0 ? 'on' : '') + '">' + t[1] + '</button>';
+      }).join('') + '</div>' +
+      '<div class="res-body" id="resBody"></div>' +
+      (result.todos && result.todos.length
+        ? '<div class="res-todos"><h4>✅ 할 일로 담았어요 <span class="fine">(눌러서 빼기)</span></h4>' +
+          result.todos.map(function (t, i) {
+            return '<div class="res-todo ' + (t.added ? 'added' : '') + '" data-rtodo="' + i + '">' +
+              '<span class="check">' + (t.added ? '✓' : '') + '</span>' +
+              '<span>' + esc(t.text) + '</span>' +
+              '<small>' + (t.due ? dueLabel(t.due) : '') + (t.priority === 'urgent' ? ' · 긴급' : (t.priority === 'relaxed' ? ' · 여유' : '')) + '</small></div>';
+          }).join('') + '</div>'
+        : '') +
+      '<div class="res-actions">' +
+      '<button type="button" class="btn soft" id="resCopy">📋 복사</button>' +
+      '<button type="button" class="btn primary" id="resSave">메모로 저장</button>' +
+      '</div>' +
+      '<div class="res-meta"><span>' + fmtDateTime(result.createdAt) + '</span></div>' +
+      '</div>';
+
+    var showTab = function (id) {
+      $$('#resTabs button').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-rtab') === id); });
+      var body = $('#resBody');
+      if (id === 'summary') {
+        body.innerHTML = esc(result.summary) +
+          (result.points && result.points.length
+            ? '<ul class="res-points">' + result.points.map(function (p) { return '<li>' + esc(p) + '</li>'; }).join('') + '</ul>'
+            : '');
+      } else if (id === 'minutes') body.textContent = result.minutes || '';
+      else body.textContent = result.blog || '';
+      state.editTab = id;
+    };
+    showTab('summary');
+
+    $$('#resTabs button').forEach(function (b) {
+      b.onclick = function () { showTab(b.getAttribute('data-rtab')); };
+    });
+    $$('[data-rtodo]').forEach(function (el) {
+      el.onclick = function () {
+        var t = result.todos[Number(el.getAttribute('data-rtodo'))];
+        if (!t) return;
+        if (t.added) {
+          var idx = state.todos.findIndex(function (x) { return !x.done && x.text === t.text; });
+          if (idx >= 0) { state.todos.splice(idx, 1); saveState(); renderTodos(); }
+          t.added = false;
+        } else {
+          var one = addTodosFromResult({ todos: [t] });
+          if (!one) { toast('이미 같은 할 일이 있어요.'); return; }
+        }
+        el.classList.toggle('added', !!t.added);
+        el.querySelector('.check').textContent = t.added ? '✓' : '';
+      };
+    });
+    $('#resCopy').onclick = function () {
+      var body = state.editTab === 'minutes' ? result.minutes : (state.editTab === 'blog' ? result.blog : result.summary);
+      copyText(result.title + '\n\n' + body);
+    };
+    $('#resSave').onclick = function () { saveMemoFromResult(result); };
+  }
+
+  function dueLabel(due) {
+    if (!due) return '';
+    var d = ENG.dday(due);
+    if (d === 0) return '오늘';
+    if (d === 1) return '내일';
+    if (d === -1) return '어제';
+    if (d < 0) return Math.abs(d) + '일 지남';
+    if (d <= 7) return d + '일 후';
+    return due.slice(5).replace('-', '/');
+  }
+
+  function copyText(txt) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(txt).then(function () { toast('복사했어요'); }, function () { toast('복사하지 못했어요', true); });
+    } else {
+      var ta = document.createElement('textarea');
+      ta.value = txt; document.body.appendChild(ta); ta.select();
+      try { document.execCommand('copy'); toast('복사했어요'); } catch (e) { toast('복사하지 못했어요', true); }
+      document.body.removeChild(ta);
+    }
+  }
+
+  /* ─────────── 메모 저장/목록 ─────────── */
+  function saveMemoFromResult(result) {
+    var memo = {
+      id: uid(),
+      createdAt: result.createdAt || nowISO(),
+      text: result.text,
+      title: result.title,
+      summary: result.summary,
+      category: result.category,
+      tags: result.tags || [],
+      points: result.points || [],
+      todos: (result.todos || []).map(function (t) { return { text: t.text, due: t.due, priority: t.priority }; }),
+      minutes: result.minutes,
+      blog: result.blog,
+      mode: result.mode,
+      model: result.model || '',
+      audioId: null,
+      audioDuration: 0
+    };
+    if (rec.audio) {
+      var mid = uid();
+      mediaPut({ id: mid, type: 'audio', mime: rec.audio.mime, data: rec.audio.data, createdAt: nowISO(), size: rec.audio.size || 0 })
+        .then(function () { memo.audioId = mid; saveState(); renderMemos(); })
+        .catch(function () {});
+      memo.audioDuration = rec.audio.duration;
+    }
+    state.memos.unshift(memo);
+    saveState();
+    renderMemos();
+    toast('메모를 저장했어요');
+    return memo;
+  }
+
+  function savePlainMemo() {
+    var text = ($('#memoText').value || '').trim();
+    if (!text && !rec.audio) { toast('저장할 내용이 없어요.', true); return; }
+    var quick = text ? ENG.analyze(text) : null;
+    var memo = {
+      id: uid(), createdAt: nowISO(), text: text,
+      title: quick ? quick.title : (rec.audio ? '음성 메모' : '메모'),
+      summary: quick ? quick.summary : '',
+      category: quick ? quick.category : 'daily',
+      tags: quick ? quick.tags : [],
+      points: [], todos: [],
+      minutes: quick ? quick.minutes : '',
+      blog: quick ? quick.blog : '',
+      mode: 'plain', model: '',
+      audioId: null, audioDuration: rec.audio ? rec.audio.duration : 0
+    };
+    if (rec.audio) {
+      var mid = uid();
+      mediaPut({ id: mid, type: 'audio', mime: rec.audio.mime, data: rec.audio.data, createdAt: nowISO(), size: rec.audio.size || 0 })
+        .then(function () { memo.audioId = mid; saveState(); renderMemos(); })
+        .catch(function () {});
+    }
+    state.memos.unshift(memo);
+    saveState();
+    clearMemoDraft();
+    renderMemos();
+    toast('메모를 저장했어요');
+  }
+
+  function clearMemoDraft() {
+    $('#memoText').value = '';
+    $('#organizeResult').classList.add('hidden');
+    $('#organizeResult').innerHTML = '';
+    $('#recAudio').hidden = true;
+    $('#recAudio').removeAttribute('src');
+    rec.audio = null;
+    rec.duration = 0;
+    state.organize = null;
+    updateMemoCount();
+    $('#recHint').textContent = '버튼을 누르고 편하게 말해 보세요';
+    $('#recTimer').textContent = '00:00';
+    $('#recState').innerHTML = '<i class="dot"></i> 대기 중';
+  }
+
+  function renderMemos() {
+    var box = $('#memoList');
+    $('#memoTotal').textContent = state.memos.length ? state.memos.length + '개' : '';
+    if (!state.memos.length) {
+      box.innerHTML = '<div class="empty"><span class="big">🎙️</span>아직 메모가 없어요.<br>첫 목소리를 남겨 보세요.</div>';
+      return;
+    }
+    box.innerHTML = state.memos.slice(0, 12).map(function (m) {
+      var cat = ENG.catMeta(m.category);
+      return '<button type="button" class="memo-item" data-memo="' + m.id + '">' +
+        '<span class="memo-ico">' + cat.emoji + '</span>' +
+        '<span class="memo-body"><b>' + esc(m.title || '메모') + '</b>' +
+        '<p>' + esc(m.summary || m.text || '') + '</p>' +
+        '<span class="memo-meta"><span class="mini">' + cat.name + '</span>' +
+        '<span>' + fmtDate(m.createdAt) + '</span>' +
+        (m.mode === 'gemini' ? '<span class="au">✨ AI</span>' : '') +
+        (m.audioId ? '<span>🎧</span>' : '') +
+        '</span></span></button>';
+    }).join('');
+    $$('[data-memo]').forEach(function (el) {
+      el.onclick = function () { openMemo(el.getAttribute('data-memo')); };
+    });
+  }
+
+  async function openMemo(id) {
+    var m = state.memos.filter(function (x) { return x.id === id; })[0];
+    if (!m) return;
+    var cat = ENG.catMeta(m.category);
+    var body = $('#memoSheetBody');
+    var audio = m.audioId ? await mediaGet(m.audioId) : null;
+    var tabs = [
+      ['summary', '요약'], ['minutes', '회의록'], ['blog', '블로그 초안']
+    ];
+    body.innerHTML = '<div class="res-card" style="box-shadow:none;padding:0;border:0;background:transparent">' +
+      '<div class="res-tags"><span class="res-tag">' + cat.emoji + ' ' + cat.name + '</span>' +
+      (m.tags || []).map(function (t) { return '<span class="res-tag">#' + esc(t) + '</span>'; }).join('') + '</div>' +
+      '<h3 class="res-title">' + esc(m.title) + '</h3>' +
+      '<div class="res-meta"><span>' + fmtDateTime(m.createdAt) + '</span>' +
+      (m.mode === 'gemini' ? '<span class="au">✨ AI 정리</span>' : '') + '</div>' +
+      (audio ? '<audio class="entry-audio" controls preload="metadata" src="' + audio.data + '"></audio>' : '') +
+      '<div class="res-tabs" id="mTabs">' + tabs.map(function (t, i) {
+        return '<button type="button" data-mtab="' + t[0] + '" class="' + (i === 0 ? 'on' : '') + '">' + t[1] + '</button>';
+      }).join('') + '</div><div class="res-body" id="mBody"></div>' +
+      '<details style="margin-top:16px"><summary class="fine" style="cursor:pointer">원문 보기</summary>' +
+      '<p class="res-body" style="margin-top:8px">' + esc(m.text || '') + '</p></details>' +
+      '<div class="res-actions"><button type="button" class="btn soft" id="mCopy">📋 복사</button>' +
+      '<button type="button" class="btn primary" id="mTodos">✅ 할 일 다시 담기</button></div>' +
+      '</div>';
+    var show = function (t) {
+      $$('#mTabs button').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-mtab') === t); });
+      var bb = $('#mBody');
+      if (t === 'summary') {
+        bb.innerHTML = esc(m.summary || m.text || '') +
+          ((m.points && m.points.length) ? '<ul class="res-points">' + m.points.map(function (p) { return '<li>' + esc(p) + '</li>'; }).join('') + '</ul>' : '');
+      } else if (t === 'minutes') bb.textContent = m.minutes || '회의록 초안이 없어요.';
+      else bb.textContent = m.blog || '블로그 초안이 없어요.';
+    };
+    show('summary');
+    $$('#mTabs button').forEach(function (b) { b.onclick = function () { show(b.getAttribute('data-mtab')); }; });
+    $('#mCopy').onclick = function () { copyText(m.title + '\n\n' + (m.summary || '')); };
+    $('#mTodos').onclick = function () {
+      if (!(m.todos || []).length) { toast('이 메모에서 뽑은 할 일이 없어요.'); return; }
+      var n = 0;
+      m.todos.forEach(function (t) {
+        var dup = state.todos.some(function (x) { return !x.done && x.text.replace(/\s/g, '') === t.text.replace(/\s/g, ''); });
+        if (dup) return;
+        state.todos.unshift({ id: uid(), text: t.text, due: t.due, priority: t.priority || 'normal', done: false, createdAt: nowISO(), source: 'ai' });
+        n++;
+      });
+      saveState(); renderTodos(); renderBadge();
+      toast(n ? '할 일 ' + n + '개를 담았어요' : '이미 담겨 있어요');
+    };
+    $('#memoDelete').onclick = function () {
+      state.memos = state.memos.filter(function (x) { return x.id !== m.id; });
+      saveState(); renderMemos();
+      if (m.audioId) mediaDel(m.audioId);
+      closeMemo();
+      toast('메모를 삭제했어요');
+    };
+    openSheet('#memoBackdrop', '#memoSheet');
+  }
+  function closeMemo() { closeSheet('#memoBackdrop', '#memoSheet'); }
+
+  /* ─────────── 할 일 ─────────── */
+  function sortTodos(list) {
+    var pr = { urgent: 0, normal: 1, relaxed: 2 };
+    return list.slice().sort(function (a, b) {
+      if (a.done !== b.done) return a.done ? 1 : -1;
+      var ad = a.due || '9999-12-31', bd = b.due || '9999-12-31';
+      if (ad !== bd) return ad < bd ? -1 : 1;
+      if (pr[a.priority] !== pr[b.priority]) return pr[a.priority] - pr[b.priority];
+      return (b.createdAt || '') < (a.createdAt || '') ? -1 : 1;
+    });
+  }
+  function todoFiltered() {
+    var t = todayStr();
+    var list = state.todos.filter(function (x) {
+      if (state.todoFilter === 'done') return x.done;
+      if (x.done) return false;
+      if (state.todoFilter === 'today') return !x.due || x.due <= t;
+      if (state.todoFilter === 'upcoming') return !!x.due && x.due > t;
+      return true;
+    });
+    return sortTodos(list);
+  }
+  function renderTodos() {
+    var list = todoFiltered();
+    var box = $('#todoList');
+    var todayAll = state.todos.filter(function (x) { return !x.done && (!x.due || x.due <= todayStr()); });
+    var todayDone = state.todos.filter(function (x) { return x.done && (!x.due || x.due <= todayStr()); });
+    var total = todayAll.length + todayDone.length;
+    var pct = total ? Math.round(todayDone.length / total * 100) : 0;
+    $('#todoProgress').innerHTML = total
+      ? '<span>오늘 ' + todayDone.length + '/' + total + ' 완료</span><span class="bar"><i style="width:' + pct + '%"></i></span><span>' + pct + '%</span>'
+      : '<span class="fine" style="margin:0">오늘 할 일을 다 비웠어요. 편안한 하루 보내세요 ☕</span>';
+    $('#todoSub').textContent = state.todos.filter(function (x) { return !x.done; }).length
+      ? '남은 할 일 ' + state.todos.filter(function (x) { return !x.done; }).length + '개'
+      : '오늘 할 일을 가볍게 정리해 봐요.';
+
+    if (!list.length) {
+      var msg = state.todoFilter === 'done' ? '아직 완료한 할 일이 없어요.'
+        : state.todoFilter === 'upcoming' ? '예정된 할 일이 없어요.'
+        : '지금 할 일이 없어요. 음성메모에서 자동으로 담아 보세요.';
+      box.innerHTML = '<div class="empty"><span class="big">🌿</span>' + msg + '</div>';
+      renderBadge();
+      return;
+    }
+    box.innerHTML = list.map(function (t) {
+      var d = t.due ? ENG.dday(t.due) : null;
+      var dueCls = d == null ? '' : (d < 0 ? 'due-past' : (d === 0 ? 'due-today' : (d <= 2 ? 'due-soon' : '')));
+      var prName = t.priority === 'urgent' ? '긴급' : (t.priority === 'relaxed' ? '여유' : '보통');
+      return '<div class="todo-item p-' + (t.priority || 'normal') + (t.done ? ' done' : '') + '" data-todo="' + t.id + '">' +
+        '<button type="button" class="todo-check" data-check="' + t.id + '" aria-label="완료 토글">' + (t.done ? '✓' : '') + '</button>' +
+        '<div class="todo-main"><div class="todo-text">' + esc(t.text) + '</div>' +
+        '<div class="todo-tags">' +
+        '<span class="tag-mini pr ' + (t.priority || 'normal') + '">' + prName + '</span>' +
+        (t.due ? '<span class="tag-mini ' + dueCls + '">' + dueLabel(t.due) + ' · ' + t.due.slice(5).replace('-', '/') + '</span>' : '') +
+        (t.source === 'ai' ? '<span class="tag-mini">🎙️ 음성</span>' : '') +
+        '</div></div>' +
+        '<button type="button" class="todo-del" data-del="' + t.id + '" aria-label="삭제">✕</button>' +
+        '</div>';
+    }).join('');
+    $$('[data-check]').forEach(function (b) {
+      b.onclick = function () {
+        var id = b.getAttribute('data-check');
+        var t = state.todos.filter(function (x) { return x.id === id; })[0];
+        if (!t) return;
+        t.done = !t.done; t.doneAt = t.done ? nowISO() : null;
+        saveState(); renderTodos(); renderBadge();
+        if (t.done) toast('완료! 잘했어요 👏');
+      };
+    });
+    $$('[data-del]').forEach(function (b) {
+      b.onclick = function () {
+        var id = b.getAttribute('data-del');
+        state.todos = state.todos.filter(function (x) { return x.id !== id; });
+        saveState(); renderTodos(); renderBadge();
+      };
+    });
+    renderBadge();
+  }
+  function renderBadge() {
+    var n = state.todos.filter(function (x) { return !x.done && (!x.due || x.due <= todayStr()); }).length;
+    var b = $('#tabTodoBadge');
+    b.textContent = n > 9 ? '9+' : String(n);
+    b.classList.toggle('hidden', n === 0);
+  }
+
+  function addTodoFromInput() {
+    var input = $('#todoInput');
+    var text = (input.value || '').trim();
+    if (!text) { input.focus(); return; }
+    var due = $('#todoDue').value || null;
+    var priority = $('#todoPriority').value || 'normal';
+    if (!due) {
+      var p = ENG.parseDue(text);
+      if (p) { due = p.due; }
+    }
+    var clean = ENG.toTask(text, due ? { matched: '' } : null);
+    state.todos.unshift({
+      id: uid(), text: clean || text, due: due, priority: priority,
+      done: false, createdAt: nowISO(), source: 'manual'
+    });
+    input.value = '';
+    $('#todoDue').value = '';
+    $('#todoPriority').value = 'normal';
+    saveState(); renderTodos(); renderBadge();
+    toast('할 일을 추가했어요');
+  }
+
+  /* ─────────── 다이어리 ─────────── */
+  function entriesByDate(date) {
+    return state.diary.filter(function (e) { return e.date === date; })
+      .sort(function (a, b) { return (b.updatedAt || '').localeCompare(a.updatedAt || ''); });
+  }
+  function renderDiary() {
+    if (state.diarySeg === 'calendar') {
+      $('#calendarCard').classList.remove('hidden');
+      $('#dayPanel').classList.remove('hidden');
+      $('#timeline').classList.add('hidden');
+      renderCalendar();
+      renderDayPanel();
+    } else {
+      $('#calendarCard').classList.add('hidden');
+      $('#dayPanel').classList.add('hidden');
+      $('#timeline').classList.remove('hidden');
+      renderTimeline();
+    }
+    $$('#diarySeg button').forEach(function (b) {
+      b.classList.toggle('on', b.getAttribute('data-seg') === state.diarySeg);
+    });
+  }
+
+  function renderCalendar() {
+    var m = state.calMonth;
+    var y = m.getFullYear(), mo = m.getMonth();
+    $('#calTitle').textContent = y + '년 ' + (mo + 1) + '월';
+    var first = new Date(y, mo, 1);
+    var offset = (first.getDay() + 6) % 7;
+    var start = ENG.addDays(first, -offset);
+    var cells = [];
+    var today = todayStr();
+    for (var i = 0; i < 42; i++) {
+      var d = ENG.addDays(start, i);
+      var ds = ENG.ymd(d);
+      var entries = entriesByDate(ds);
+      var out = d.getMonth() !== mo;
+      var dow = d.getDay();
+      var firstSticker = entries.length && entries[0].stickers && entries[0].stickers.length
+        ? ST.MAP[entries[0].stickers[0]] : null;
+      var photos = entries.some(function (e) { return e.photoIds && e.photoIds.length; });
+      cells.push('<button type="button" class="cal-cell' + (out ? ' out' : '') +
+        (ds === today ? ' today' : '') + (ds === state.selectedDate ? ' sel' : '') +
+        (dow === 0 ? ' sun' : (dow === 6 ? ' sat' : '')) + '" data-date="' + ds + '">' +
+        '<span class="d">' + d.getDate() + '</span>' +
+        (firstSticker ? '<span class="stk-mini">' + ST.mini(firstSticker, 22) + '</span>' : '') +
+        (entries.length > 1 || (entries.length && !firstSticker) ? '<span class="dots">' +
+          entries.slice(0, 3).map(function () { return '<i></i>'; }).join('') +
+          (photos ? '<i class="photo"></i>' : '') + '</span>' : '') +
+        '</button>');
+    }
+    $('#calGrid').innerHTML = cells.join('');
+    $$('#calGrid [data-date]').forEach(function (b) {
+      b.onclick = function () {
+        state.selectedDate = b.getAttribute('data-date');
+        renderCalendar(); renderDayPanel();
+      };
+    });
+  }
+
+  async function renderDayPanel() {
+    var date = state.selectedDate;
+    var entries = entriesByDate(date);
+    var d = ENG.parseYmd(date);
+    var wd = d ? ENG.WD_NAME[d.getDay()] : '';
+    var box = $('#dayPanel');
+    box.innerHTML = '<div class="day-head"><b>' + (d ? (d.getMonth() + 1) + '월 ' + d.getDate() + '일 (' + wd + ')' : date) + '</b>' +
+      '<span>' + (entries.length ? entries.length + '편' : '기록 없음') + '</span></div>' +
+      (entries.length ? '<div class="timeline" id="dayEntries"></div>' : '<div class="empty"><span class="big">📔</span>' +
+        (date === todayStr() ? '오늘의 첫 일기를 남겨 보세요.' : '이 날의 기록이 없어요.') +
+        '</div>') +
+      '<button type="button" class="btn soft wide" id="dayAdd">＋ 이 날 일기 쓰기</button>';
+    $('#dayAdd').onclick = function () { openEditor(null, date); };
+    if (!entries.length) return;
+    var host = $('#dayEntries');
+    for (var i = 0; i < entries.length; i++) {
+      host.insertAdjacentHTML('beforeend', await entryCardHTML(entries[i]));
+    }
+    bindEntryCards(host);
+  }
+
+  async function renderTimeline() {
+    var box = $('#timeline');
+    var list = state.diary.slice().sort(function (a, b) {
+      if (a.date !== b.date) return a.date < b.date ? 1 : -1;
+      return (b.updatedAt || '').localeCompare(a.updatedAt || '');
+    });
+    if (!list.length) {
+      box.innerHTML = '<div class="empty"><span class="big">✨</span>아직 일기가 없어요.<br>스티커와 사진으로 오늘을 꾸며 보세요.</div>';
+      return;
+    }
+    box.innerHTML = '';
+    for (var i = 0; i < list.length; i++) {
+      box.insertAdjacentHTML('beforeend', await entryCardHTML(list[i]));
+    }
+    bindEntryCards(box);
+  }
+
+  async function entryCardHTML(e) {
+    var d = ENG.parseYmd(e.date) || new Date(e.date);
+    var wd = ENG.WD_NAME[d.getDay()];
+    var photos = [];
+    if (e.photoIds && e.photoIds.length) {
+      photos = (await Promise.all(e.photoIds.map(function (id) {
+        if (mediaCache[id]) return mediaCache[id];
+        return mediaGet(id).then(function (r) { if (r) mediaCache[id] = r; return r; });
+      }))).filter(Boolean);
+    }
+    var audio = null;
+    if (e.audioId) {
+      audio = mediaCache[e.audioId] || await mediaGet(e.audioId);
+      if (audio) mediaCache[e.audioId] = audio;
+    }
+    var stickers = (e.stickers || []).map(function (id) { return ST.MAP[id]; }).filter(Boolean);
+    return '<article class="entry-card" data-entry="' + e.id + '">' +
+      '<div class="entry-top"><span class="entry-date">' + (d.getMonth() + 1) + '월 ' + d.getDate() + '일 · ' + wd + '</span>' +
+      (e.mood ? '<span class="entry-mood">' + esc(e.mood) + '</span>' : '') +
+      '<span class="fine" style="margin:0 0 0 auto">' + (e.updatedAt ? fmtDate(e.updatedAt) : '') + '</span></div>' +
+      (e.title ? '<h3 class="entry-title">' + esc(e.title) + '</h3>' : '') +
+      (e.body ? '<p class="entry-body">' + esc(e.body) + '</p>' : '') +
+      (stickers.length ? '<div class="entry-stickers">' + stickers.map(function (s) { return ST.chip(s, 40); }).join('') + '</div>' : '') +
+      (photos.length ? '<div class="entry-photos">' + photos.slice(0, 6).map(function (p) {
+        return '<img src="' + p.data + '" alt="일기 사진" loading="lazy">';
+      }).join('') + (photos.length > 6 ? '<div class="photo-thumb" style="display:grid;place-items:center;font-size:12px;color:#8C86A0">+' + (photos.length - 6) + '</div>' : '') + '</div>' : '') +
+      (audio ? '<audio class="entry-audio" controls preload="none" src="' + audio.data + '"></audio>' : '') +
+      '<div class="entry-foot"><span class="fine" style="margin:0">' + [stickers.length ? '스티커 ' + stickers.length : '', photos.length ? '사진 ' + photos.length : '', audio ? '음성' : ''].filter(Boolean).join(' · ') + '</span>' +
+      '<span class="entry-tools"><button type="button" data-edit="' + e.id + '">수정</button><button type="button" data-delentry="' + e.id + '">삭제</button></span></div>' +
+      '</article>';
+  }
+
+  function bindEntryCards(root) {
+    $$('[data-edit]', root).forEach(function (b) {
+      b.onclick = function () { openEditor(b.getAttribute('data-edit')); };
+    });
+    $$('[data-delentry]', root).forEach(function (b) {
+      b.onclick = function () {
+        var id = b.getAttribute('data-delentry');
+        var e = state.diary.filter(function (x) { return x.id === id; })[0];
+        if (!e) return;
+        if (!confirm('이 일기를 삭제할까요? 사진과 음성도 함께 지워져요.')) return;
+        state.diary = state.diary.filter(function (x) { return x.id !== id; });
+        (e.photoIds || []).concat(e.audioId ? [e.audioId] : []).forEach(function (mid) { mediaDel(mid); delete mediaCache[mid]; });
+        saveState(); renderDiary();
+        toast('일기를 삭제했어요');
+      };
+    });
+  }
+
+  /* ── 일기 편집 시트 ── */
+  async function openEditor(entryId, date) {
+    var e = entryId ? state.diary.filter(function (x) { return x.id === entryId; })[0] : null;
+    var ed = {
+      id: e ? e.id : null,
+      date: e ? e.date : (date || state.selectedDate || todayStr()),
+      mood: e ? (e.mood || '') : '',
+      title: e ? (e.title || '') : '',
+      body: e ? (e.body || '') : '',
+      stickers: e ? (e.stickers || []).slice() : [],
+      photos: [],
+      audio: null,
+      createdAt: e ? e.createdAt : nowISO()
+    };
+    if (e && e.photoIds && e.photoIds.length) {
+      for (var i = 0; i < e.photoIds.length; i++) {
+        var r = mediaCache[e.photoIds[i]] || await mediaGet(e.photoIds[i]);
+        if (r) { mediaCache[r.id] = r; ed.photos.push({ id: r.id, data: r.data }); }
+      }
+    }
+    if (e && e.audioId) {
+      var a = mediaCache[e.audioId] || await mediaGet(e.audioId);
+      if (a) { mediaCache[a.id] = a; ed.audio = { id: a.id, data: a.data, mime: a.mime, duration: a.duration || 0 }; }
+    }
+    state.editing = ed;
+    $('#sheetTitle').textContent = e ? '일기 수정' : '오늘의 일기';
+    $('#dDate').value = ed.date;
+    $('#dTitle').value = ed.title;
+    $('#dBody').value = ed.body;
+    $$('#moodRow .mood').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-mood') === ed.mood); });
+    renderEditorPhotos();
+    renderEditorAudio();
+    renderPicked();
+    buildStickerPicker();
+    openSheet('#sheetBackdrop', '#diarySheet');
+  }
+
+  function renderEditorPhotos() {
+    var ed = state.editing; if (!ed) return;
+    $('#photoStrip').innerHTML = ed.photos.map(function (p, i) {
+      return '<div class="photo-thumb"><img src="' + p.data + '" alt="첨부 사진 ' + (i + 1) + '">' +
+        '<button type="button" data-rmphoto="' + i + '" aria-label="사진 삭제">✕</button></div>';
+    }).join('');
+    $$('#photoStrip [data-rmphoto]').forEach(function (b) {
+      b.onclick = function () {
+        var i = Number(b.getAttribute('data-rmphoto'));
+        ed.photos.splice(i, 1);
+        renderEditorPhotos();
+      };
+    });
+  }
+
+  function renderEditorAudio() {
+    var ed = state.editing; if (!ed) return;
+    var a = $('#dAudio');
+    if (ed.audio) {
+      a.src = ed.audio.data; a.hidden = false;
+      $('#btnAudioDel').classList.remove('hidden');
+      $('#dAudioState').textContent = '첨부됨 · ' + fmtDuration(ed.audio.duration || 0);
+    } else {
+      a.hidden = true; a.removeAttribute('src');
+      $('#btnAudioDel').classList.add('hidden');
+      $('#dAudioState').textContent = '최대 3분';
+    }
+  }
+
+  function renderPicked() {
+    var ed = state.editing; if (!ed) return;
+    $('#stickerCount').textContent = ed.stickers.length + '개';
+    if (!ed.stickers.length) {
+      $('#pickedStickers').innerHTML = '<span class="fine" style="margin:0">아래에서 스티커를 눌러 붙여 보세요 ✨</span>';
+      return;
+    }
+    $('#pickedStickers').innerHTML = ed.stickers.map(function (id, i) {
+      var s = ST.MAP[id]; if (!s) return '';
+      return '<div class="picked">' + ST.svg(s, 38) + '<span class="stk-label">' + s.label + '</span>' +
+        '<div class="picked-tools"><button type="button" data-mv="' + i + '" data-dir="-1">‹</button>' +
+        '<button type="button" data-mv="' + i + '" data-dir="1">›</button>' +
+        '<button type="button" class="rm" data-rmstk="' + i + '">✕</button></div></div>';
+    }).join('');
+    $$('#pickedStickers [data-mv]').forEach(function (b) {
+      b.onclick = function () {
+        var i = Number(b.getAttribute('data-mv'));
+        var dir = Number(b.getAttribute('data-dir'));
+        var j = i + dir;
+        if (j < 0 || j >= ed.stickers.length) return;
+        var tmp = ed.stickers[i]; ed.stickers[i] = ed.stickers[j]; ed.stickers[j] = tmp;
+        renderPicked();
+      };
+    });
+    $$('#pickedStickers [data-rmstk]').forEach(function (b) {
+      b.onclick = function () {
+        ed.stickers.splice(Number(b.getAttribute('data-rmstk')), 1);
+        renderPicked();
+      };
+    });
+  }
+
+  function buildStickerPicker() {
+    var tabs = $('#stickerTabs');
+    if (!tabs.dataset.ready) {
+      tabs.innerHTML = ST.CATS.map(function (c, i) {
+        return '<button type="button" data-stab="' + c.id + '" class="' + (i === 0 ? 'on' : '') + '">' + c.emoji + ' ' + c.name + '</button>';
+      }).join('');
+      tabs.dataset.ready = '1';
+      $$('#stickerTabs [data-stab]').forEach(function (b) {
+        b.onclick = function () {
+          $$('#stickerTabs [data-stab]').forEach(function (x) { x.classList.toggle('on', x === b); });
+          renderStickerGrid(b.getAttribute('data-stab'));
+        };
+      });
+    }
+    var cur = ($('#stickerTabs .on') || {}).getAttribute ? $('#stickerTabs .on').getAttribute('data-stab') : 'mood';
+    renderStickerGrid(cur || 'mood');
+  }
+
+  function renderStickerGrid(cat) {
+    var ed = state.editing; if (!ed) return;
+    var list = ST.byCat(cat);
+    $('#stickerGrid').innerHTML = list.map(function (s) {
+      return '<button type="button" class="sticker-cell' + (ed.stickers.indexOf(s.id) >= 0 ? ' on' : '') + '" data-stk="' + s.id + '">' +
+        ST.svg(s, 42) + '<span class="stk-label">' + s.label + '</span></button>';
+    }).join('');
+    $$('#stickerGrid [data-stk]').forEach(function (b) {
+      b.onclick = function () {
+        var id = b.getAttribute('data-stk');
+        if (ed.stickers.length >= 14) { toast('스티커는 14개까지 붙일 수 있어요.'); return; }
+        ed.stickers.push(id);
+        b.classList.add('on');
+        renderPicked();
+      };
+    });
+  }
+
+  async function saveEntry() {
+    var ed = state.editing; if (!ed) return;
+    var body = $('#dBody').value.trim();
+    var title = $('#dTitle').value.trim();
+    if (!body && !title && !ed.photos.length && !ed.audio && !ed.stickers.length) {
+      toast('일기 내용이나 사진·스티커를 하나만 넣어 주세요.', true); return;
+    }
+    ed.date = $('#dDate').value || ed.date;
+    ed.title = title;
+    ed.body = body;
+    var btn = $('#sheetSave'); btn.disabled = true; btn.textContent = '저장 중…';
+    try {
+      var photoIds = [];
+      for (var i = 0; i < ed.photos.length; i++) {
+        var p = ed.photos[i];
+        if (p.id) { photoIds.push(p.id); continue; }
+        var pid = uid();
+        await mediaPut({ id: pid, type: 'photo', data: p.data, createdAt: nowISO(), size: p.data.length });
+        mediaCache[pid] = { id: pid, type: 'photo', data: p.data };
+        photoIds.push(pid);
+      }
+      var audioId = null;
+      if (ed.audio) {
+        if (ed.audio.id) audioId = ed.audio.id;
+        else {
+          var aid = uid();
+          await mediaPut({ id: aid, type: 'audio', mime: ed.audio.mime, data: ed.audio.data, duration: ed.audio.duration, createdAt: nowISO(), size: ed.audio.data.length });
+          mediaCache[aid] = { id: aid, type: 'audio', data: ed.audio.data, mime: ed.audio.mime };
+          audioId = aid;
+        }
+      }
+      var entry = {
+        id: ed.id || uid(),
+        date: ed.date,
+        mood: ed.mood || '',
+        title: ed.title,
+        body: ed.body,
+        stickers: ed.stickers.slice(),
+        photoIds: photoIds,
+        audioId: audioId,
+        createdAt: ed.createdAt || nowISO(),
+        updatedAt: nowISO()
+      };
+      if (ed.id) {
+        var old = state.diary.filter(function (x) { return x.id === ed.id; })[0] || null;
+        var idx = state.diary.findIndex(function (x) { return x.id === ed.id; });
+        if (idx >= 0) state.diary[idx] = entry; else state.diary.unshift(entry);
+        /* 수정하면서 뺀 사진·음성은 저장소에서도 정리 */
+        if (old) {
+          (old.photoIds || []).forEach(function (mid) {
+            if (photoIds.indexOf(mid) === -1) { mediaDel(mid); delete mediaCache[mid]; }
+          });
+          if (old.audioId && old.audioId !== audioId) { mediaDel(old.audioId); delete mediaCache[old.audioId]; }
+        }
+      } else state.diary.unshift(entry);
+      saveState();
+      state.selectedDate = entry.date;
+      state.calMonth = new Date(Number(entry.date.slice(0, 4)), Number(entry.date.slice(5, 7)) - 1, 1);
+      closeEditor();
+      renderDiary();
+      toast('일기를 저장했어요 ✨');
+    } catch (e) {
+      toast('저장에 실패했어요: ' + e.message, true);
+    } finally {
+      btn.disabled = false; btn.textContent = '저장';
+    }
+  }
+
+  function closeEditor() {
+    stopDiaryRecordingIfAny();
+    closeSheet('#sheetBackdrop', '#diarySheet');
+    state.editing = null;
+  }
+  function stopDiaryRecordingIfAny() {
+    if (rec.active && rec.kind === 'diary') stopRecording();
+  }
+
+  /* ─────────── 보관함 ─────────── */
+  function renderArchive() {
+    var q = state.query.trim().toLowerCase();
+    var cat = state.archiveCat;
+    $('#searchClear').classList.toggle('hidden', !q);
+    $('#archiveStats').innerHTML =
+      '<div class="stat"><b>' + state.memos.length + '</b><span>음성메모</span></div>' +
+      '<div class="stat"><b>' + state.todos.filter(function (t) { return !t.done; }).length + '</b><span>남은 할 일</span></div>' +
+      '<div class="stat"><b>' + state.diary.length + '</b><span>다이어리</span></div>';
+
+    var items = [];
+    if (cat === 'all' || cat === 'todo') {
+      state.todos.forEach(function (t) {
+        var hay = (t.text || '').toLowerCase();
+        if (q && hay.indexOf(q) === -1) return;
+        if (cat === 'todo' || cat === 'all') {
+          items.push({
+            type: 'todo', id: t.id, date: t.createdAt,
+            title: t.text, body: (t.done ? '완료 · ' : '') + (t.due ? '기한 ' + t.due : '기한 없음'),
+            icon: t.done ? '✅' : '⬜', badge: '할 일'
+          });
+        }
+      });
+    }
+    if (cat !== 'todo') {
+      state.memos.forEach(function (m) {
+        if (cat !== 'all' && m.category !== cat) return;
+        var hay = ((m.title || '') + ' ' + (m.text || '') + ' ' + (m.summary || '') + ' ' + (m.tags || []).join(' ')).toLowerCase();
+        if (q && hay.indexOf(q) === -1) return;
+        items.push({
+          type: 'memo', id: m.id, date: m.createdAt,
+          title: m.title || '메모', body: m.summary || m.text || '',
+          icon: ENG.catMeta(m.category).emoji, badge: ENG.catMeta(m.category).name
+        });
+      });
+      if (cat === 'all' || cat === 'diary') {
+        state.diary.forEach(function (e) {
+          var hay = ((e.title || '') + ' ' + (e.body || '')).toLowerCase();
+          if (q && hay.indexOf(q) === -1) return;
+          var stk = (e.stickers || []).map(function (id) { return ST.MAP[id] ? ST.MAP[id].label : ''; }).join(' ');
+          if (q && stk.toLowerCase().indexOf(q) === 0) { /* noop */ }
+          items.push({
+            type: 'diary', id: e.id, date: e.updatedAt || e.createdAt || e.date,
+            title: e.title || (e.body || '').slice(0, 40) || '다이어리',
+            body: (e.body || '') + (e.stickers && e.stickers.length ? ' · ' + stk : ''),
+            icon: '📔', badge: '다이어리'
+          });
+        });
+      }
+    }
+    items.sort(function (a, b) { return (b.date || '').localeCompare(a.date || ''); });
+    var box = $('#archiveList');
+    if (!items.length) {
+      box.innerHTML = '<div class="empty"><span class="big">🔎</span>' + (q ? '"' + esc(state.query) + '"에 맞는 기록이 없어요.' : '아직 기록이 없어요.') + '</div>';
+      return;
+    }
+    box.innerHTML = items.map(function (it) {
+      return '<button type="button" class="arch-item" data-arch="' + it.type + ':' + it.id + '">' +
+        '<span class="arch-ico">' + it.icon + '</span><span class="arch-body">' +
+        '<b>' + hl(it.title, q) + '</b><p>' + hl(it.body || '', q) + '</p>' +
+        '<span class="arch-meta"><span>' + it.badge + '</span><span>' + fmtDate(it.date) + '</span></span></span></button>';
+    }).join('');
+    $$('#archiveList [data-arch]').forEach(function (b) {
+      b.onclick = function () {
+        var v = b.getAttribute('data-arch').split(':');
+        if (v[0] === 'memo') { go('record', { memo: v[1] }); }
+        else if (v[0] === 'diary') { openEditor(v[1]); }
+        else { go('todo'); }
+      };
+    });
+  }
+  function hl(text, q) {
+    var e = esc(text || '');
+    if (!q) return e;
+    try {
+      var re = new RegExp('(' + q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')', 'gi');
+      return e.replace(re, '<mark>$1</mark>');
+    } catch (err) { return e; }
+  }
+
+  /* ─────────── 내보내기 ─────────── */
+  function download(filename, text, mime) {
+    var blob = new Blob([text], { type: mime || 'text/plain;charset=utf-8' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    document.body.appendChild(a); a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 400);
+  }
+  function stampNow() {
+    var d = new Date();
+    return d.getFullYear() + pad2(d.getMonth() + 1) + pad2(d.getDate()) + '-' + pad2(d.getHours()) + pad2(d.getMinutes());
+  }
+
+  function exportTxt() {
+    var L = [];
+    L.push('하루담 (HaruDam) 기록 백업');
+    L.push('내보낸 때: ' + fmtDateTime(nowISO()));
+    L.push('='.repeat(40), '');
+    L.push('■ 음성메모 (' + state.memos.length + '개)', '');
+    state.memos.slice().reverse().forEach(function (m) {
+      L.push('[' + fmtDateTime(m.createdAt) + '] ' + (m.title || '메모'));
+      if (m.tags && m.tags.length) L.push('  #' + m.tags.join(' #'));
+      L.push('  ' + (m.summary || '').replace(/\n/g, '\n  '));
+      L.push('  · 원문: ' + (m.text || '').replace(/\n/g, ' '));
+      if (m.todos && m.todos.length) {
+        L.push('  · 할 일:');
+        m.todos.forEach(function (t) { L.push('    - ' + t.text + (t.due ? ' (' + t.due + ')' : '')); });
+      }
+      L.push('');
+    });
+    L.push('■ 할 일 (' + state.todos.length + '개)', '');
+    state.todos.forEach(function (t) {
+      L.push('- [' + (t.done ? 'v' : ' ') + '] ' + t.text + (t.due ? ' · 기한 ' + t.due : '') + (t.priority === 'urgent' ? ' · 긴급' : ''));
+    });
+    L.push('', '■ 다이어리 (' + state.diary.length + '개)', '');
+    state.diary.slice().sort(function (a, b) { return a.date < b.date ? 1 : -1; }).forEach(function (e) {
+      L.push('[' + e.date + '] ' + (e.mood || '') + ' ' + (e.title || ''));
+      if (e.body) L.push('  ' + e.body.replace(/\n/g, '\n  '));
+      if (e.stickers && e.stickers.length) L.push('  스티커: ' + e.stickers.map(function (id) { return ST.MAP[id] ? ST.MAP[id].label : id; }).join(', '));
+      if (e.photoIds && e.photoIds.length) L.push('  사진 ' + e.photoIds.length + '장');
+      if (e.audioId) L.push('  음성 일기 첨부');
+      L.push('');
+    });
+    L.push('='.repeat(40));
+    L.push('ⓒ 2026 원철프로그램연구소 · 하루담');
+    download('하루담_기록_' + stampNow() + '.txt', L.join('\n'));
+    toast('텍스트 백업을 내보냈어요');
+  }
+
+  async function collectMedia() {
+    var ids = {};
+    state.diary.forEach(function (e) {
+      (e.photoIds || []).forEach(function (id) { ids[id] = 1; });
+      if (e.audioId) ids[e.audioId] = 1;
+    });
+    state.memos.forEach(function (m) { if (m.audioId) ids[m.audioId] = 1; });
+    var out = [];
+    var keys = Object.keys(ids);
+    for (var i = 0; i < keys.length; i++) {
+      var r = mediaCache[keys[i]] || await mediaGet(keys[i]);
+      if (r) out.push({ id: r.id, type: r.type, mime: r.mime, data: r.data, duration: r.duration || 0, createdAt: r.createdAt });
+    }
+    return out;
+  }
+
+  async function exportJson() {
+    toast('백업 파일을 만드는 중…');
+    var media = await collectMedia();
+    var payload = {
+      app: 'harudam', appVersion: APP.version,
+      exportedAt: nowISO(),
+      nickname: state.nickname,
+      memos: state.memos,
+      todos: state.todos,
+      diary: state.diary,
+      media: media
+    };
+    download('하루담_백업_' + stampNow() + '.json', JSON.stringify(payload), 'application/json');
+    toast('백업을 내보냈어요 (사진·음성 포함)');
+  }
+
+  async function importJson(file) {
+    var text = await file.text();
+    var data;
+    try { data = JSON.parse(text); } catch (e) { toast('백업 파일을 읽지 못했어요.', true); return; }
+    if (!data || data.app !== 'harudam') { toast('하루담 백업 파일이 아니에요.', true); return; }
+    if (!confirm('백업의 메모 ' + (data.memos || []).length + '개, 다이어리 ' + (data.diary || []).length + '개를 지금 기록에 더할까요?')) return;
+    var mediaList = data.media || [];
+    for (var i = 0; i < mediaList.length; i++) {
+      await mediaPut(mediaList[i]);
+      mediaCache[mediaList[i].id] = mediaList[i];
+    }
+    state.memos = (data.memos || []).concat(state.memos);
+    state.todos = (data.todos || []).concat(state.todos);
+    state.diary = (data.diary || []).concat(state.diary);
+    saveState(); renderAll();
+    toast('백업을 가져왔어요');
+  }
+
+  function wipeAll() {
+    if (!confirm('메모·할 일·다이어리·사진·음성을 모두 지울까요? 되돌릴 수 없어요.')) return;
+    if (!confirm('정말로 전부 삭제할까요? 백업하지 않았다면 사라져요.')) return;
+    (async function () {
+      var ids = new Set();
+      state.diary.forEach(function (e) { (e.photoIds || []).forEach(function (id) { ids.add(id); }); if (e.audioId) ids.add(e.audioId); });
+      state.memos.forEach(function (m) { if (m.audioId) ids.add(m.audioId); });
+      for (var id of ids) await mediaDel(id);
+      mediaCache = {};
+      state.memos = []; state.todos = []; state.diary = [];
+      saveState(); renderAll();
+      toast('모든 기록을 지웠어요');
+    })();
+  }
+
+  /* ─────────── 설정 ─────────── */
+  function renderSettings() {
+    $('#nickname').value = state.nickname || '';
+    var k = state.apiKey;
+    $('#apiKey').value = k;
+    setKeyStatus(k ? '저장된 키로 연결돼 있어요. (끝 6자리 …' + k.slice(-6) + ')' : '아직 연결하지 않았어요.', k ? 'ok' : '');
+    syncPassUI();
+  }
+  function setKeyStatus(msg, cls) {
+    var el = $('#keyStatus');
+    el.textContent = msg;
+    el.className = 'key-status' + (cls ? ' ' + cls : '');
+  }
+  function renderDataSummary() {
+    var el = $('#dataSummary');
+    if (!el) return;
+    el.textContent = '메모 ' + state.memos.length + ' · 할 일 ' + state.todos.length + ' · 일기 ' + state.diary.length;
+  }
+
+  async function testKey() {
+    var key = $('#apiKey').value.trim();
+    if (!key) { setKeyStatus('키를 입력해 주세요.', 'err'); return; }
+    setKeyStatus('연결 확인 중…');
+    $('#btnTestKey').disabled = true;
+    try {
+      var r = await window.HDGemini.test(key);
+      setKeyStatus('연결됨 · 사용 모델 ' + r.model + ' (후보 ' + r.candidates + '개)', 'ok');
+      toast('Gemini 연결 성공 ✨');
+    } catch (e) {
+      setKeyStatus('연결 실패: ' + e.message, 'err');
+    } finally { $('#btnTestKey').disabled = false; }
+  }
+
+  function openPay(planId) {
+    var p = PLANS[planId] || PLANS.monthly;
+    state.payPlan = p.id;
+    $('#payPlan').textContent = p.name + ' · ' + p.cycle;
+    $('#payAmount').textContent = won(p.price);
+    $('#payAmount2').textContent = won(p.price) + '원';
+    $('#bankAccount').textContent = BANK.account;
+    $('#payBackdrop').hidden = false;
+  }
+  function closePay() { $('#payBackdrop').hidden = true; }
+
+  /* ─────────── 시트 공통 ─────────── */
+  function openSheet(backdropSel, sheetSel) {
+    $(backdropSel).hidden = false;
+    $(sheetSel).hidden = false;
+    document.body.style.overflow = 'hidden';
+  }
+  function closeSheet(backdropSel, sheetSel) {
+    $(backdropSel).hidden = true;
+    $(sheetSel).hidden = true;
+    document.body.style.overflow = '';
+  }
+
+  /* ─────────── 이벤트 연결 ─────────── */
+  function bind() {
+    /* 탭·이동 */
+    $$('[data-go]').forEach(function (b) {
+      b.addEventListener('click', function () { go(b.getAttribute('data-go')); });
+    });
+    window.addEventListener('hashchange', function () {
+      var v = (location.hash || '').replace('#', '');
+      if (v && v !== state.view) go(v);
+    });
+
+    /* 녹음 */
+    $('#recBtn').onclick = function () {
+      if (rec.active && rec.kind === 'memo') stopRecording();
+      else startRecording('memo');
+    };
+    $('#memoText').addEventListener('input', updateMemoCount);
+    $('#btnOrganize').onclick = organizeMemo;
+    $('#btnSaveMemo').onclick = savePlainMemo;
+    $('#btnClearMemo').onclick = function () {
+      if (!$('#memoText').value && !rec.audio) { clearMemoDraft(); return; }
+      if (confirm('작성 중인 메모를 지울까요?')) clearMemoDraft();
+    };
+    $('#resCopy') && ($('#resCopy').onclick = null);
+
+    /* 할 일 */
+    $('#todoAdd').onclick = addTodoFromInput;
+    $('#todoInput').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); addTodoFromInput(); } });
+    $$('#todoFilters .chip').forEach(function (b) {
+      b.onclick = function () {
+        state.todoFilter = b.getAttribute('data-filter');
+        $$('#todoFilters .chip').forEach(function (x) { x.classList.toggle('on', x === b); });
+        renderTodos();
+      };
+    });
+
+    /* 다이어리 */
+    $$('#diarySeg button').forEach(function (b) {
+      b.onclick = function () {
+        state.diarySeg = b.getAttribute('data-seg');
+        renderDiary();
+      };
+    });
+    $('#calPrev').onclick = function () {
+      state.calMonth = new Date(state.calMonth.getFullYear(), state.calMonth.getMonth() - 1, 1);
+      renderCalendar();
+    };
+    $('#calNext').onclick = function () {
+      state.calMonth = new Date(state.calMonth.getFullYear(), state.calMonth.getMonth() + 1, 1);
+      renderCalendar();
+    };
+    $('#btnNewDiary').onclick = function () { openEditor(null, state.selectedDate || todayStr()); };
+    $('#sheetClose').onclick = closeEditor;
+    $('#sheetBackdrop').onclick = closeEditor;
+    $('#sheetSave').onclick = saveEntry;
+    $('#dDate').addEventListener('change', function () { if (state.editing) state.editing.date = $('#dDate').value; });
+    $$('#moodRow .mood').forEach(function (b) {
+      b.onclick = function () {
+        var m = b.getAttribute('data-mood');
+        if (!state.editing) return;
+        state.editing.mood = state.editing.mood === m ? '' : m;
+        $$('#moodRow .mood').forEach(function (x) { x.classList.toggle('on', x.getAttribute('data-mood') === state.editing.mood); });
+      };
+    });
+    $('#btnAddPhoto').onclick = function () { $('#photoInput').click(); };
+    $('#photoInput').addEventListener('change', async function (ev) {
+      var files = Array.prototype.slice.call(ev.target.files || []);
+      if (!files.length) return;
+      toast('사진을 압축하는 중…');
+      for (var i = 0; i < files.length; i++) {
+        try {
+          var c = await compressImage(files[i]);
+          state.editing.photos.push({ id: null, data: c.data });
+        } catch (e) { toast('사진을 읽지 못했어요: ' + files[i].name, true); }
+      }
+      renderEditorPhotos();
+      ev.target.value = '';
+    });
+    $('#btnDiaryRec').onclick = function () {
+      if (rec.active && rec.kind === 'diary') stopRecording();
+      else startRecording('diary');
+    };
+    $('#btnAudioDel').onclick = function () {
+      if (state.editing) { state.editing.audio = null; renderEditorAudio(); }
+    };
+
+    /* 메모 시트 */
+    $('#memoSheetClose').onclick = closeMemo;
+    $('#memoBackdrop').onclick = closeMemo;
+
+    /* 보관함 */
+    var searchTimer = null;
+    $('#searchInput').addEventListener('input', function (e) {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(function () {
+        state.query = e.target.value;
+        renderArchive();
+      }, 140);
+    });
+    $('#searchClear').onclick = function () {
+      $('#searchInput').value = ''; state.query = ''; renderArchive();
+    };
+    $$('#archiveCats .chip').forEach(function (b) {
+      b.onclick = function () {
+        state.archiveCat = b.getAttribute('data-cat');
+        $$('#archiveCats .chip').forEach(function (x) { x.classList.toggle('on', x === b); });
+        renderArchive();
+      };
+    });
+    $('#exportTxt').onclick = exportTxt;
+    $('#exportJson').onclick = exportJson;
+
+    /* 설정 */
+    $('#nickname').addEventListener('input', function (e) {
+      state.nickname = e.target.value.trim();
+      set(K.nick, state.nickname);
+    });
+    $('#keyToggle').onclick = function () {
+      var k = $('#apiKey');
+      k.type = k.type === 'password' ? 'text' : 'password';
+      $('#keyToggle').textContent = k.type === 'password' ? '👁' : '🙈';
+    };
+    $('#btnSaveKey').onclick = function () {
+      var key = $('#apiKey').value.trim();
+      state.apiKey = key;
+      set(K.key, key);
+      setKeyStatus(key ? '키를 저장했어요. 연결 테스트로 확인해 보세요.' : '키를 지웠어요. 기본 정리로 동작해요.', key ? 'ok' : '');
+      toast(key ? 'API 키를 저장했어요' : 'API 키를 지웠어요');
+    };
+    $('#btnTestKey').onclick = testKey;
+    $('#btnClearKey').onclick = function () {
+      state.apiKey = '';
+      set(K.key, '');
+      $('#apiKey').value = '';
+      setKeyStatus('키를 지웠어요. 기본 정리로 동작해요.');
+      toast('API 키를 지웠어요');
+    };
+    $('#btnVoucher').onclick = function () {
+      var v = parseVoucher($('#voucherInput').value);
+      var msg = $('#voucherMsg');
+      if (!v.ok) { msg.textContent = v.msg; msg.className = 'voucher-msg err'; return; }
+      var used = get(K.used, []) || [];
+      if (used.indexOf(v.code) >= 0) { msg.textContent = '이미 등록한 코드예요.'; msg.className = 'voucher-msg err'; return; }
+      activatePass(v.plan, v.code);
+      msg.textContent = v.label + '이 등록됐어요. 이제 AI 정리가 무제한이에요.';
+      msg.className = 'voucher-msg ok';
+      $('#voucherInput').value = '';
+      toast('이용권이 등록됐어요 🎉');
+    };
+    $('#planList').addEventListener('click', function (e) {
+      var b = e.target.closest('[data-plan]');
+      if (b) openPay(b.getAttribute('data-plan'));
+    });
+    $('#payClose').onclick = closePay;
+    $('#payBackdrop').onclick = function (e) { if (e.target === $('#payBackdrop')) closePay(); };
+    $('#copyAccount').onclick = function () {
+      copyText(BANK.account);
+      $('#bankAccount').textContent = BANK.account;
+    };
+    $('#btnBackup').onclick = exportJson;
+    $('#btnRestore').onclick = function () { $('#restoreFile').click(); };
+    $('#restoreFile').addEventListener('change', function (e) {
+      var f = e.target.files[0];
+      if (f) importJson(f);
+      e.target.value = '';
+    });
+    $('#btnWipe').onclick = wipeAll;
+
+    /* ESC로 시트 닫기 */
+    document.addEventListener('keydown', function (e) {
+      if (e.key !== 'Escape') return;
+      if (!$('#payBackdrop').hidden) return closePay();
+      if (!$('#diarySheet').hidden) return closeEditor();
+      if (!$('#memoSheet').hidden) return closeMemo();
+    });
+
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden && rec.active) stopRecording();
+    });
+  }
+
+  function compressImage(file) {
+    return new Promise(function (resolve, reject) {
+      if (!/^image\//.test(file.type)) { reject(new Error('이미지 파일이 아니에요')); return; }
+      var url = URL.createObjectURL(file);
+      var img = new Image();
+      img.onload = function () {
+        var max = 1280;
+        var w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+        if (w > h && w > max) { h = Math.round(h * max / w); w = max; }
+        else if (h >= w && h > max) { w = Math.round(w * max / h); h = max; }
+        var c = document.createElement('canvas');
+        c.width = w; c.height = h;
+        var ctx = c.getContext('2d');
+        ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+        URL.revokeObjectURL(url);
+        try { resolve({ data: c.toDataURL('image/jpeg', 0.72), w: w, h: h }); }
+        catch (e) { reject(e); }
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); reject(new Error('사진을 읽지 못했어요')); };
+      img.src = url;
+    });
+  }
+
+  function renderAll() {
+    renderMemos();
+    renderTodos();
+    renderBadge();
+    renderDiary();
+    renderArchive();
+    renderSettings();
+    updateMemoCount();
+  }
+
+  /* ─────────── 시작 ─────────── */
+  function init() {
+    var defs = $('#stkDefs');
+    if (defs) defs.innerHTML = ST.defs();
+    loadState();
+    bind();
+    renderAll();
+    $('#appVersion').textContent = APP.version;
+    var v = (location.hash || '').replace('#', '');
+    go(v || 'record');
+    if (state.apiKey) setKeyStatus('저장된 키로 연결돼 있어요. (끝 6자리 …' + state.apiKey.slice(-6) + ')', 'ok');
+
+    if ('serviceWorker' in navigator && /^https?:/.test(location.protocol)) {
+      window.addEventListener('load', function () {
+        navigator.serviceWorker.register('sw.js').catch(function () {});
+      });
+    }
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+
+  /* 테스트·디버그용 (읽기 전용 참조) */
+  window.HDApp = {
+    state: state, parseVoucher: parseVoucher, vCheck: vCheck, quotaLeft: quotaLeft,
+    APP: APP, PLANS: PLANS, go: go, openEditor: openEditor
+  };
+})();
