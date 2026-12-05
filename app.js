@@ -6,9 +6,20 @@
 (function () {
   'use strict';
 
-  var APP = { name: '하루담', en: 'HaruDam', version: '1.0.5', contact: 'uuyt556@gmail.com' };
+  var APP = { name: '하루담', en: 'HaruDam', version: '1.0.6', contact: 'uuyt556@gmail.com' };
   var ST = window.HDStickers;
   var ENG = window.HDEngine;
+
+  /* ─────────── 구글 플레이(TWA) 빌드 여부 ───────────
+     플레이 정책상 앱 안에서 계좌이체 같은 외부 결제를 팔 수 없습니다.
+     ?channel=play 로 열리면 유료 결제·이용권 구매·코드 등록 UI를 감추고
+     모든 기능을 무료로 씁니다. (웹은 종전과 똑같이 동작) */
+  var PLAY = (function () {
+    var v = '';
+    try { v = new URLSearchParams(location.search).get('channel') || ''; } catch (e) { v = ''; }
+    return v === 'play';
+  })();
+  if (PLAY) { try { document.documentElement.classList.add('channel-play'); } catch (e) {} }
 
   var FREE_LIMIT = 5;
   var K = {
@@ -173,7 +184,7 @@
     if (p.expiresAt && new Date(p.expiresAt).getTime() < Date.now()) { localStorage.removeItem(K.pass); return null; }
     return p;
   }
-  function isPremium() { return !!state.pass; }
+  function isPremium() { return PLAY || !!state.pass; }
   function vHash(str) {
     var h = 2166136261;
     for (var i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
@@ -224,7 +235,11 @@
   function syncPassUI() {
     var pill = $('#passPill');
     var left = quotaLeft();
-    if (isPremium()) {
+    if (PLAY) {
+      pill.classList.add('on');
+      pill.textContent = '전체 무료';
+      $('#passDesc').textContent = 'Google Play 버전 · 모든 기능 무료';
+    } else if (isPremium()) {
       var p = PLANS[state.pass.plan];
       var d = daysLeft(state.pass.expiresAt);
       pill.classList.add('on');
@@ -246,6 +261,7 @@
   }
   function renderPlans() {
     var box = $('#planList'); if (!box) return;
+    if (PLAY) { box.innerHTML = ''; return; }   /* 플레이 빌드: 요금제·구매 버튼 없음 */
     box.innerHTML = Object.keys(PLANS).map(function (id) {
       var p = PLANS[id];
       return '<button type="button" class="plan ' + (id === 'annual' ? 'pop' : '') + '" data-plan="' + id + '">' +
@@ -1475,6 +1491,7 @@
   }
 
   function openPay(planId) {
+    if (PLAY) return;   /* 플레이 빌드에서는 결제 화면을 열지 않음 */
     var p = PLANS[planId] || PLANS.monthly;
     state.payPlan = p.id;
     $('#payPlan').textContent = p.name + ' · ' + p.cycle;
@@ -1671,6 +1688,7 @@
       toast('API 키를 지웠어요');
     };
     $('#btnVoucher').onclick = function () {
+      if (PLAY) return;
       var v = parseVoucher($('#voucherInput').value);
       var msg = $('#voucherMsg');
       if (!v.ok) { msg.textContent = v.msg; msg.className = 'voucher-msg err'; return; }
@@ -1748,6 +1766,25 @@
     updateMemoCount();
   }
 
+  /* ─────────── 플레이 빌드 마무리 정리 ─────────── */
+  function applyPlayMode() {
+    if (!PLAY) return;
+    /* 결제 모달 안의 계좌·입금 안내는 DOM에서 아예 비웁니다. */
+    var pay = $('#payBackdrop');
+    if (pay) pay.innerHTML = '';
+    var vmsg = $('#voucherMsg');
+    if (vmsg) vmsg.textContent = '';
+    var vin = $('#voucherInput');
+    if (vin) { vin.placeholder = ''; if (vin.parentNode) vin.parentNode.style.display = 'none'; }
+    var card = $('#passCard');
+    if (card) {
+      var h = card.querySelector('.card-h h3');
+      if (h) h.textContent = '무료 이용';
+    }
+    var sub = document.querySelector('#view-settings .view-sub');
+    if (sub) sub.textContent = 'AI 연결과 이용 현황을 관리해요.';
+  }
+
   /* ─────────── 시작 ─────────── */
   function init() {
     var defs = $('#stkDefs');
@@ -1755,6 +1792,7 @@
     loadState();
     bind();
     renderAll();
+    applyPlayMode();
     startSplash();
     $('#appVersion').textContent = APP.version;
     var v = (location.hash || '').replace('#', '');

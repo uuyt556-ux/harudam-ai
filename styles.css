@@ -769,3 +769,10 @@ mark { background: #FFF0B8; color: inherit; border-radius: 3px; padding: 0 1px; 
 
 /* 스티커 공통 */
 .stk-svg { display: block; }
+
+/* ══════════════════ 구글 플레이 빌드(?channel=play) ══════════════════
+   앱 안에서 유료 결제를 팔 수 없어(플레이 결제 정책) 구매·코드 등록 UI를 감춥니다. */
+html.channel-play #planList,
+html.channel-play .voucher-row,
+html.channel-play #voucherMsg,
+html.channel-play #payBackdrop { display: none !important; }
