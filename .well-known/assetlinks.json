@@ -1,0 +1,10 @@
+[{
+  "relation": ["delegate_permission/common.handle_all_urls"],
+  "target": {
+    "namespace": "android_app",
+    "package_name": "com.woncheol.harudam",
+    "sha256_cert_fingerprints": [
+      "2C:7C:DF:48:4F:BD:AA:0B:09:8E:22:81:7C:85:7F:95:63:2B:16:BB:11:7C:2B:5A:18:92:B7:59:F7:CE:AD:72"
+    ]
+  }
+}]
