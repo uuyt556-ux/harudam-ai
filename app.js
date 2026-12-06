@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  var APP = { name: '하루담', en: 'HaruDam', version: '1.1.1', contact: 'uuyt556@gmail.com' };
+  var APP = { name: '하루담', en: 'HaruDam', version: '1.1.2', contact: 'uuyt556@gmail.com' };
   var ST = window.HDStickers;
   var ENG = window.HDEngine;
   var TH = window.HDTheme;
@@ -983,15 +983,19 @@
     for (var i = 0; i < entries.length; i++) {
       host.insertAdjacentHTML('beforeend', await entryCardHTML(entries[i]));
     }
-    bindEntryCards(host);
+    bindEntryCards(host, entries, { kind: 'day', date: date });
+  }
+
+  function timelineEntries() {
+    return state.diary.slice().sort(function (a, b) {
+      if (a.date !== b.date) return a.date < b.date ? 1 : -1;
+      return (b.updatedAt || '').localeCompare(a.updatedAt || '');
+    });
   }
 
   async function renderTimeline() {
     var box = $('#timeline');
-    var list = state.diary.slice().sort(function (a, b) {
-      if (a.date !== b.date) return a.date < b.date ? 1 : -1;
-      return (b.updatedAt || '').localeCompare(a.updatedAt || '');
-    });
+    var list = timelineEntries();
     if (!list.length) {
       box.innerHTML = '<div class="empty"><span class="big">✨</span>아직 일기가 없어요.<br>스티커와 사진으로 오늘을 꾸며 보세요.</div>';
       return;
@@ -1000,7 +1004,7 @@
     for (var i = 0; i < list.length; i++) {
       box.insertAdjacentHTML('beforeend', await entryCardHTML(list[i]));
     }
-    bindEntryCards(box);
+    bindEntryCards(box, list, { kind: 'timeline' });
   }
 
   async function entryCardHTML(e) {
@@ -1035,12 +1039,29 @@
         return '<img src="' + p.data + '" alt="일기 사진 ' + (i + 1) + '" loading="lazy" data-photo="' + e.id + '" data-pi="' + i + '" tabindex="0" role="button">';
       }).join('') + (photos.length > 6 ? '<div class="photo-more" data-photo="' + e.id + '" data-pi="6" role="button" tabindex="0">+' + (photos.length - 6) + '</div>' : '') + '</div>' : '') +
       (audio ? '<audio class="entry-audio" controls preload="none" src="' + audio.data + '"></audio>' : '') +
-      '<div class="entry-foot"><span class="fine" style="margin:0">' + [stickers.length ? '스티커 ' + stickers.length : '', photos.length ? '사진 ' + photos.length : '', audio ? '음성' : ''].filter(Boolean).join(' · ') + '</span>' +
+      '<div class="entry-foot"><span class="entry-foot-l"><span class="fine" style="margin:0">' + [stickers.length ? '스티커 ' + stickers.length : '', photos.length ? '사진 ' + photos.length : '', audio ? '음성' : ''].filter(Boolean).join(' · ') + '</span>' +
+      '<button type="button" class="entry-zoom" data-zoom="' + e.id + '" aria-label="일기 전체화면으로 보기">⤢ 전체화면</button></span>' +
       '<span class="entry-tools"><button type="button" data-edit="' + e.id + '">수정</button><button type="button" data-delentry="' + e.id + '">삭제</button></span></div>' +
       '</article>';
   }
 
-  function bindEntryCards(root) {
+  function bindEntryCards(root, list, context) {
+    /* 카드를 누르면 전체화면 보기 (수정·삭제·사진 썸네일은 각자 동작) */
+    var ctxList = (Array.isArray(list) && list.length ? list : null);
+    $$('.entry-card', root).forEach(function (card) {
+      var id = card.getAttribute('data-entry');
+      card.onclick = function (ev) {
+        if (ev.target && ev.target.closest && ev.target.closest('[data-edit],[data-delentry],[data-photo],[data-zoom]')) return;
+        openReader(id, ctxList, context);
+      };
+    });
+    /* ⤢ 전체화면 버튼 (키보드·스크린리더용 실제 버튼) */
+    $$('[data-zoom]', root).forEach(function (b) {
+      b.onclick = function (ev) {
+        if (ev && ev.stopPropagation) ev.stopPropagation();
+        openReader(b.getAttribute('data-zoom'), ctxList, context);
+      };
+    });
     /* 사진 썸네일 → 크게 보기 */
     $$('[data-photo]', root).forEach(function (el) {
       var open = function () {
@@ -1058,10 +1079,14 @@
       };
     });
     $$('[data-edit]', root).forEach(function (b) {
-      b.onclick = function () { openEditor(b.getAttribute('data-edit')); };
+      b.onclick = function (ev) {
+        if (ev && ev.stopPropagation) ev.stopPropagation();
+        openEditor(b.getAttribute('data-edit'));
+      };
     });
     $$('[data-delentry]', root).forEach(function (b) {
-      b.onclick = function () {
+      b.onclick = function (ev) {
+        if (ev && ev.stopPropagation) ev.stopPropagation();
         var id = b.getAttribute('data-delentry');
         var e = state.diary.filter(function (x) { return x.id === id; })[0];
         if (!e) return;
@@ -1515,6 +1540,7 @@
       state.calMonth = new Date(Number(entry.date.slice(0, 4)), Number(entry.date.slice(5, 7)) - 1, 1);
       closeEditor();
       renderDiary();
+      if (RD.open) await rdAfterSave(entry);
       toast('일기를 저장했어요 ✨');
     } catch (e) {
       toast('저장에 실패했어요: ' + e.message, true);
@@ -1531,6 +1557,219 @@
   }
   function stopDiaryRecordingIfAny() {
     if (rec.active && rec.kind === 'diary') stopRecording();
+  }
+
+  /* ─────────── 일기 전체화면 보기 (v1.1.2) ───────────
+     카드를 누르면 테마 배경이 화면 전체를 채우는 뷰어가 열립니다.
+     좌우 스와이프·‹ ›·키보드 ←/→ 로 넘기고, 그 자리에서 일기를 씁니다. */
+  var RD = { open: false, list: [], idx: 0, context: null, histPushed: false, expectPop: false, prevOverflow: '' };
+
+  function rdEntriesFor(ctx) {
+    if (ctx && ctx.kind === 'day') return entriesByDate(ctx.date);
+    if (ctx && ctx.kind === 'timeline') return timelineEntries();
+    return state.diary.slice();
+  }
+
+  async function openReader(entryId, list, context) {
+    var box = $('#diaryReader');
+    if (!box) return;
+    var src = (Array.isArray(list) && list.length ? list : state.diary).slice();
+    var idx = -1;
+    for (var i = 0; i < src.length; i++) { if (src[i] && src[i].id === entryId) { idx = i; break; } }
+    if (idx < 0) {
+      var only = state.diary.filter(function (x) { return x.id === entryId; })[0];
+      if (!only) return;
+      src = [only]; idx = 0;
+    }
+    RD.list = src;
+    RD.idx = idx;
+    RD.context = context || null;
+    if (!RD.open) {
+      RD.prevOverflow = document.body.style.overflow;
+      RD.open = true;
+      document.body.classList.add('reader-open');
+      document.body.style.overflow = 'hidden';
+    }
+    box.hidden = false;
+    await rdBuild();
+    rdGoTo(idx, true);
+    if (!RD.histPushed) {
+      try { history.pushState({ harudamReader: 1 }, ''); RD.histPushed = true; } catch (e) {}
+    }
+  }
+
+  async function rdBuild() {
+    var track = $('#readerTrack');
+    if (!track) return;
+    track.innerHTML = RD.list.map(function (e, i) { return rdSlideHTML(e, i); }).join('');
+    track.style.transition = 'none';
+    track.style.transform = 'translate3d(0,0,0)';
+    rdUpdateChrome();
+    for (var k = -1; k <= 1; k++) {
+      var j = RD.idx + k;
+      if (j >= 0 && j < RD.list.length) rdHydrate(j);
+    }
+  }
+
+  function rdSlideHTML(e, i) {
+    var d = ENG.parseYmd(e.date) || new Date(e.date);
+    var wd = ENG.WD_NAME[d.getDay()] || '';
+    var theme = TH.theme(e.theme);
+    var fnt = TH.font(e.font);
+    var deco = TH.decoFrom(e.stickers, e.deco).filter(function (x) { return !!ST.MAP[x.id]; });
+    return '<section class="reader-slide hd-paper hd-theme-' + theme.id + '" data-ridx="' + i + '" style="font-family:' + esc(fnt.family) + '">' +
+      '<div class="reader-deco" aria-hidden="true">' + TH.decoHTML(deco, 52, ST) + '</div>' +
+      '<div class="reader-scroll" data-rscroll="' + i + '"><div class="reader-inner">' +
+      '<div class="reader-meta"><span class="reader-date">' + d.getFullYear() + '. ' + pad2(d.getMonth() + 1) + '. ' + pad2(d.getDate()) + '. (' + wd + ')</span>' +
+      (e.mood ? '<span class="reader-mood">' + esc(e.mood) + '</span>' : '') + '</div>' +
+      (e.title ? '<h2 class="reader-title">' + esc(e.title) + '</h2>' : '') +
+      (e.body ? '<div class="reader-body">' + esc(e.body) + '</div>' : '') +
+      '<div class="reader-media" data-rmedia="' + i + '"></div>' +
+      '<div class="reader-foot"><span>' + theme.icon + ' ' + esc(theme.name) + '</span><span>' + esc(fnt.name) + '</span></div>' +
+      '</div></div></section>';
+  }
+
+  async function rdHydrate(i) {
+    var e = RD.list[i];
+    if (!e) return;
+    var slot = $('.reader-slide[data-ridx="' + i + '"] [data-rmedia="' + i + '"]');
+    if (!slot || slot.getAttribute('data-done') === '1' || slot.getAttribute('data-busy') === '1') return;
+    slot.setAttribute('data-busy', '1');
+    var photos = [];
+    if (e.photoIds && e.photoIds.length) {
+      photos = (await Promise.all(e.photoIds.map(function (id) {
+        if (mediaCache[id]) return mediaCache[id];
+        return mediaGet(id).then(function (r) { if (r) mediaCache[id] = r; return r; });
+      }))).filter(Boolean);
+    }
+    var audio = null;
+    if (e.audioId) {
+      audio = mediaCache[e.audioId] || await mediaGet(e.audioId);
+      if (audio) mediaCache[e.audioId] = audio;
+    }
+    if (!RD.open || RD.list[i] !== e) { slot.removeAttribute('data-busy'); return; }
+    var html = '';
+    if (photos.length) {
+      html += '<div class="reader-photos">' + photos.map(function (p, k) {
+        return '<img src="' + p.data + '" alt="일기 사진 ' + (k + 1) + '" data-rphoto="' + i + '" data-rpi="' + k + '" role="button" tabindex="0">';
+      }).join('') + '</div>';
+    }
+    if (audio) html += '<audio class="reader-audio" controls preload="none" src="' + audio.data + '"></audio>';
+    slot.innerHTML = html;
+    slot.setAttribute('data-done', '1');
+    slot.removeAttribute('data-busy');
+    $$('.reader-photos img', slot).forEach(function (img) {
+      var open = function () {
+        var list = photos.map(function (p, k) { return { data: p.data, alt: '일기 사진 ' + (k + 1) }; });
+        openLightbox(list, Number(img.getAttribute('data-rpi')) || 0);
+      };
+      img.onclick = function (ev) { ev.stopPropagation(); open(); };
+      img.onkeydown = function (ev) {
+        if (ev.key === 'Enter' || ev.key === ' ' || ev.key === 'Spacebar') { ev.preventDefault(); ev.stopPropagation(); open(); }
+      };
+    });
+  }
+
+  function rdUpdateChrome() {
+    var n = RD.list.length;
+    var c = $('#readerCount');
+    if (c) c.textContent = (RD.idx + 1) + ' / ' + n;
+    var p = $('#readerPrev'), nx = $('#readerNext');
+    if (p) { p.hidden = n < 2; p.disabled = RD.idx <= 0; }
+    if (nx) { nx.hidden = n < 2; nx.disabled = RD.idx >= n - 1; }
+  }
+
+  function rdGoTo(i, instant) {
+    if (!RD.open) return;
+    var n = RD.list.length;
+    var t = Math.max(0, Math.min(n - 1, i));
+    RD.idx = t;
+    var track = $('#readerTrack');
+    if (!track) return;
+    track.style.transition = instant ? 'none' : '';
+    track.style.transform = 'translate3d(' + (-100 * t) + '%,0,0)';
+    if (instant) { void track.offsetWidth; track.style.transition = ''; }
+    rdUpdateChrome();
+    for (var k = -1; k <= 1; k++) {
+      var j = t + k;
+      if (j >= 0 && j < n) rdHydrate(j);
+    }
+  }
+
+  function closeReader(fromPop) {
+    if (!RD.open) return;
+    RD.open = false;
+    var box = $('#diaryReader');
+    if (box) box.hidden = true;
+    var track = $('#readerTrack');
+    if (track) {
+      track.style.transition = 'none';
+      track.innerHTML = '';
+      track.style.transform = 'translate3d(0,0,0)';
+    }
+    RD.list = []; RD.idx = 0; RD.context = null;
+    document.body.classList.remove('reader-open');
+    var sheetOpen = !$('#diarySheet').hidden;
+    document.body.style.overflow = sheetOpen ? 'hidden' : (RD.prevOverflow || '');
+    RD.prevOverflow = '';
+    if (!fromPop && RD.histPushed) {
+      RD.histPushed = false;
+      RD.expectPop = true;
+      try { history.back(); } catch (e) { RD.expectPop = false; }
+    } else {
+      RD.histPushed = false;
+    }
+  }
+
+  /* 작성 완료 → 전체화면을 방금 저장한 일기로 갱신 */
+  async function rdAfterSave(entry) {
+    if (!RD.open || !entry) return;
+    if (RD.context && RD.context.kind === 'day' && entry.date !== RD.context.date) {
+      RD.context = { kind: 'day', date: entry.date };
+    }
+    var list = rdEntriesFor(RD.context);
+    if (!list.length) { closeReader(false); return; }
+    var idx = -1;
+    for (var i = 0; i < list.length; i++) { if (list[i].id === entry.id) { idx = i; break; } }
+    if (idx < 0) idx = 0;
+    RD.list = list; RD.idx = idx;
+    await rdBuild();
+    rdGoTo(idx, true);
+  }
+
+  /* 손가락 좌우 스와이프 (세로 스크롤은 그대로) */
+  function rdBindSwipe() {
+    var stage = $('#readerStage'), track = $('#readerTrack');
+    if (!stage || !track) return;
+    var s = null;
+    stage.addEventListener('touchstart', function (ev) {
+      if (ev.touches.length !== 1) { s = null; return; }
+      s = { x: ev.touches[0].clientX, y: ev.touches[0].clientY, dx: 0, dy: 0, lock: false };
+    }, { passive: true });
+    stage.addEventListener('touchmove', function (ev) {
+      if (!s || ev.touches.length !== 1) return;
+      var t = ev.touches[0];
+      s.dx = t.clientX - s.x;
+      s.dy = t.clientY - s.y;
+      if (!s.lock && Math.abs(s.dx) > 12 && Math.abs(s.dx) > Math.abs(s.dy) * 1.1) s.lock = true;
+      if (s.lock) {
+        track.style.transition = 'none';
+        track.style.transform = 'translate3d(calc(' + (-100 * RD.idx) + '% + ' + Math.round(s.dx) + 'px),0,0)';
+      }
+    }, { passive: true });
+    var end = function () {
+      if (!s) return;
+      var dx = s.dx, dy = s.dy, lock = s.lock;
+      s = null;
+      track.style.transition = '';
+      if (lock && Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+        rdGoTo(RD.idx + (dx < 0 ? 1 : -1));
+      } else {
+        rdGoTo(RD.idx);
+      }
+    };
+    stage.addEventListener('touchend', end, { passive: true });
+    stage.addEventListener('touchcancel', end, { passive: true });
   }
 
   /* ─────────── 보관함 ─────────── */
@@ -1866,7 +2105,8 @@
   function closeSheet(backdropSel, sheetSel) {
     $(backdropSel).hidden = true;
     $(sheetSel).hidden = true;
-    document.body.style.overflow = '';
+    /* 전체화면 보기 위에서 작성창을 닫았으면 배경 스크롤은 계속 잠금 */
+    document.body.style.overflow = RD && RD.open ? 'hidden' : '';
   }
 
   /* ─────────── 인트로 포스터 ─────────── */
@@ -2081,6 +2321,39 @@
     /* 사진 크게 보기 */
     bindLightbox();
 
+    /* 일기 전체화면 보기 */
+    $('#readerBack').onclick = function () { closeReader(false); };
+    $('#readerPrev').onclick = function () { rdGoTo(RD.idx - 1); };
+    $('#readerNext').onclick = function () { rdGoTo(RD.idx + 1); };
+    $('#readerWrite').onclick = function () {
+      var e = RD.list[RD.idx];
+      openEditor(null, e ? e.date : (state.selectedDate || todayStr()));
+    };
+    rdBindSwipe();
+    /* 키보드 ←/→ — 라이트박스·작성창이 열려 있으면 양보 */
+    document.addEventListener('keydown', function (e) {
+      if (!RD.open || lbIsOpen() || !$('#diarySheet').hidden) return;
+      if (e.key === 'ArrowLeft') { e.preventDefault(); rdGoTo(RD.idx - 1); }
+      else if (e.key === 'ArrowRight') { e.preventDefault(); rdGoTo(RD.idx + 1); }
+    });
+    /* 안드로이드 뒤로가기(제스처·버튼) → 전체화면만 닫기 */
+    window.addEventListener('popstate', function () {
+      if (RD.expectPop) { RD.expectPop = false; return; }
+      if (!RD.open) return;
+      if (!$('#diarySheet').hidden) {
+        closeEditor();
+        try { history.pushState({ harudamReader: 1 }, ''); RD.histPushed = true; } catch (e) {}
+        return;
+      }
+      if (lbIsOpen()) {
+        closeLightbox();
+        try { history.pushState({ harudamReader: 1 }, ''); RD.histPushed = true; } catch (e) {}
+        return;
+      }
+      RD.histPushed = false;
+      closeReader(true);
+    });
+
     /* ESC로 시트 닫기 (라이트박스가 열려 있을 때는 라이트박스만 닫음) */
     document.addEventListener('keydown', function (e) {
       if (e.key !== 'Escape') return;
@@ -2088,6 +2361,7 @@
       if (!$('#payBackdrop').hidden) return closePay();
       if (!$('#diarySheet').hidden) return closeEditor();
       if (!$('#memoSheet').hidden) return closeMemo();
+      if (RD.open) return closeReader(false);
     });
 
     document.addEventListener('visibilitychange', function () {
@@ -2175,6 +2449,7 @@
   /* 테스트·디버그용 (읽기 전용 참조) */
   window.HDApp = {
     state: state, parseVoucher: parseVoucher, vCheck: vCheck, quotaLeft: quotaLeft,
-    APP: APP, PLANS: PLANS, go: go, openEditor: openEditor
+    APP: APP, PLANS: PLANS, go: go, openEditor: openEditor,
+    openReader: openReader, reader: RD, closeReader: closeReader
   };
 })();

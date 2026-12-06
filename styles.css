@@ -1174,3 +1174,142 @@ html.channel-play #payBackdrop { display: none !important; }
 
 /* 카드 안 날짜·꾸밈 라벨은 스티커보다 위에 */
 .entry-paper .entry-top, .entry-paper .paper-foot { position: relative; z-index: 5; }
+/* ════════════════════════════════════════════════════════════
+   일기 전체화면 보기 (v1.1.2)
+   — 카드를 누르면 테마 배경이 화면 전체를 채우는 뷰어가 열립니다.
+   — 좌우 스와이프·‹ › 버튼·키보드 ←/→ 로 이전/다음 일기,
+     ✏️ 쓰기로 그 자리에서 일기 작성, ← 뒤로가기로 목록 복귀.
+   ════════════════════════════════════════════════════════════ */
+.reader {
+  position: fixed; inset: 0; z-index: 56;
+  overflow: hidden;
+  background: var(--bg);
+  touch-action: pan-y;
+  -webkit-tap-highlight-color: transparent;
+  animation: fadeIn .18s ease;
+}
+.reader[hidden] { display: none !important; }
+.reader-stage { position: absolute; inset: 0; overflow: hidden; }
+.reader-track {
+  display: flex; height: 100%; width: 100%;
+  transition: transform .32s cubic-bezier(.22, .9, .28, 1);
+  will-change: transform;
+}
+.reader-slide {
+  flex: 0 0 100%; width: 100%; height: 100%;
+  position: relative; overflow: hidden;
+  border: 0; border-radius: 0; box-shadow: none;
+}
+.reader-deco { position: absolute; inset: 0; z-index: 1; pointer-events: none; overflow: hidden; }
+.reader-deco .deco-item { pointer-events: none; }
+.reader-scroll {
+  position: absolute; inset: 0; z-index: 2;
+  overflow-y: auto; overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: calc(62px + env(safe-area-inset-top, 0px)) 22px calc(28px + var(--safe-b)) 22px;
+}
+.reader-inner { max-width: 720px; margin: 0 auto; padding-bottom: 12px; min-height: 100%; display: flex; flex-direction: column; }
+.reader-meta { display: flex; align-items: center; gap: 10px; margin-bottom: 2px; }
+.reader-date {
+  display: inline-block;
+  font-size: 11.5px; font-weight: 800; letter-spacing: .02em;
+  background: var(--pp-chip); color: var(--pp-chip-ink);
+  padding: 5px 11px; border-radius: 9px;
+}
+.reader-mood { font-size: 22px; line-height: 1; }
+.reader-title {
+  margin: 12px 0 10px; font-size: 23px; line-height: 1.4;
+  letter-spacing: -0.035em; color: var(--pp-ink);
+  position: relative; z-index: 4;
+  text-shadow: 0 0 16px var(--pp-bg), 0 0 6px var(--pp-bg);
+}
+.reader-body {
+  font-size: 16.5px; line-height: 1.95; letter-spacing: -0.012em;
+  color: var(--pp-ink2);
+  white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere;
+  position: relative; z-index: 4;
+}
+.reader-media { position: relative; z-index: 4; }
+.reader-photos { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-top: 18px; }
+.reader-photos img {
+  width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 14px;
+  cursor: zoom-in; box-shadow: 0 10px 26px -18px rgba(40, 26, 70, .55);
+  transition: transform .16s ease, filter .16s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+.reader-photos img:active { transform: scale(.972); filter: brightness(.94); }
+.reader-photos img:focus-visible { outline: 2px solid var(--pp-chip-ink); outline-offset: 2px; }
+.reader-audio { width: 100%; margin-top: 16px; height: 38px; }
+.reader-foot {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  margin-top: auto; padding-top: 22px;
+  border-top: 1px solid var(--pp-line);
+  font-size: 10px; font-weight: 700; letter-spacing: .05em;
+  color: var(--pp-ink3); opacity: .9;
+  position: relative; z-index: 4;
+}
+@media (min-width: 700px) {
+  .reader-title { font-size: 28px; }
+  .reader-body { font-size: 18px; line-height: 2; }
+  .reader-photos { grid-template-columns: repeat(3, 1fr); }
+  .reader-scroll { padding-left: 40px; padding-right: 40px; }
+}
+
+/* 상단 바: ← 뒤로 · ‹ n/N › · ✏️ 쓰기 */
+.reader-bar {
+  position: absolute; z-index: 4; left: 0; right: 0; top: 0;
+  max-width: 820px; margin: 0 auto;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: calc(9px + env(safe-area-inset-top, 0px)) 12px 9px;
+  pointer-events: none;
+  background: linear-gradient(180deg, rgba(255, 255, 255, .42), rgba(255, 255, 255, 0));
+}
+.reader-bar > * { pointer-events: auto; }
+.reader-back, .reader-write {
+  display: inline-flex; align-items: center; gap: 5px;
+  height: 38px; padding: 0 14px 0 11px; border-radius: 999px;
+  background: rgba(255, 255, 255, .88); color: #2C2545;
+  font-size: 12.5px; font-weight: 800; letter-spacing: -0.01em;
+  box-shadow: 0 8px 22px -14px rgba(38, 24, 66, .8);
+  -webkit-backdrop-filter: blur(9px); backdrop-filter: blur(9px);
+  transition: transform .14s ease, background .14s ease;
+}
+.reader-back:active, .reader-write:active { transform: scale(.94); }
+.reader-back .rb-ico { font-size: 15px; line-height: 1; margin-top: -1px; }
+.reader-write { padding: 0 15px 0 12px; background: linear-gradient(120deg, #7C5CE0, #E4789F); color: #fff; }
+.reader-mid { display: flex; align-items: center; gap: 2px; }
+.reader-nav {
+  width: 34px; height: 34px; border-radius: 50%;
+  display: grid; place-items: center; line-height: 1; padding-bottom: 3px;
+  background: rgba(255, 255, 255, .86); color: #3A2F55;
+  font-size: 21px; font-family: system-ui, sans-serif;
+  box-shadow: 0 8px 22px -14px rgba(38, 24, 66, .8);
+  -webkit-backdrop-filter: blur(9px); backdrop-filter: blur(9px);
+  transition: transform .14s ease, opacity .16s ease;
+}
+.reader-nav[hidden] { display: none; }
+.reader-nav:disabled { opacity: .25; cursor: default; }
+.reader-nav:not(:disabled):active { transform: scale(.9); }
+.reader-count {
+  min-width: 52px; height: 30px; padding: 0 10px; border-radius: 999px;
+  display: inline-grid; place-items: center;
+  background: rgba(255, 255, 255, .78); color: #2C2545;
+  font-size: 11.5px; font-weight: 800; letter-spacing: .05em;
+  font-variant-numeric: tabular-nums;
+  -webkit-backdrop-filter: blur(9px); backdrop-filter: blur(9px);
+}
+@media (max-width: 360px) {
+  .reader-back .rb-txt, .reader-write .rb-txt { display: none; }
+  .reader-back, .reader-write { padding: 0; width: 38px; justify-content: center; }
+}
+
+/* 카드를 눌러 전체화면으로 — 안내 문구 */
+.entry-zoom {
+  display: inline-flex; align-items: center; gap: 3px; cursor: zoom-in;
+  font-size: 10.5px; font-weight: 800; color: var(--pp-chip-ink, #6C4FD8);
+  background: var(--pp-chip, #F4EEFF); padding: 3px 8px; border-radius: 8px;
+  opacity: .92;
+}
+.entry-foot-l { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.entry-card.themed { cursor: zoom-in; }
+.entry-card.themed:active .entry-paper { transform: scale(.993); }
