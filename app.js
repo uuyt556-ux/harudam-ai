@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  var APP = { name: '하루담', en: 'HaruDam', version: '1.1.3', contact: 'uuyt556@gmail.com' };
+  var APP = { name: '하루담', en: 'HaruDam', version: '1.1.4', contact: 'uuyt556@gmail.com' };
   var ST = window.HDStickers;
   var ENG = window.HDEngine;
   var TH = window.HDTheme;
@@ -1562,8 +1562,10 @@
   /* ─────────── 일기 전체화면 보기 (v1.1.2) ───────────
      카드를 누르면 테마 배경이 화면 전체를 채우는 뷰어가 열립니다.
      좌우 스와이프·‹ ›·키보드 ←/→ 로 넘기고, 그 자리에서 일기를 씁니다.
-     v1.1.3 — 글자를 누르면 그 자리에서 바로 이어 쓰기(인라인 편집). */
-  var RD = { open: false, list: [], idx: 0, context: null, histPushed: false, expectPop: false, prevOverflow: '', edit: null };
+     v1.1.3 — 글자를 누르면 그 자리에서 바로 이어 쓰기(인라인 편집).
+     v1.1.4 — 스티커를 눌러 그 자리에서 고치기(옮기기·크기·회전·삭제·바꾸기). */
+  var RD = { open: false, list: [], idx: 0, context: null, histPushed: false, expectPop: false, prevOverflow: '', edit: null,
+             sel: null, decoDirty: null, decoTimer: null, decoPtrs: {} };
 
   function rdEntriesFor(ctx) {
     if (ctx && ctx.kind === 'day') return entriesByDate(ctx.date);
@@ -1603,6 +1605,10 @@
     var track = $('#readerTrack');
     if (!track) return;
     if (RD.edit) { RD.edit = null; rdEditChrome(false); }
+    RD.decoDirty = null;
+    if (RD.decoTimer) { clearTimeout(RD.decoTimer); RD.decoTimer = null; }
+    RD.decoPtrs = {};
+    rdDecoClearSel();
     track.innerHTML = RD.list.map(function (e, i) { return rdSlideHTML(e, i); }).join('');
     track.style.transition = 'none';
     track.style.transform = 'translate3d(0,0,0)';
@@ -1618,11 +1624,10 @@
     var wd = ENG.WD_NAME[d.getDay()] || '';
     var theme = TH.theme(e.theme);
     var fnt = TH.font(e.font);
-    var deco = TH.decoFrom(e.stickers, e.deco).filter(function (x) { return !!ST.MAP[x.id]; });
     var hasTitle = !!(e.title && String(e.title).trim());
     var hasBody = !!(e.body && String(e.body).trim());
     return '<section class="reader-slide hd-paper hd-theme-' + theme.id + '" data-ridx="' + i + '" style="font-family:' + esc(fnt.family) + '">' +
-      '<div class="reader-deco" aria-hidden="true">' + TH.decoHTML(deco, 52, ST) + '</div>' +
+      rdDecoHTML(e, i) +
       '<div class="reader-scroll" data-rscroll="' + i + '"><div class="reader-inner">' +
       '<div class="reader-meta"><span class="reader-date">' + d.getFullYear() + '. ' + pad2(d.getMonth() + 1) + '. ' + pad2(d.getDate()) + '. (' + wd + ')</span>' +
       (e.mood ? '<span class="reader-mood">' + esc(e.mood) + '</span>' : '') + '</div>' +
@@ -1687,6 +1692,7 @@
     if (!RD.open) return;
     var n = RD.list.length;
     var t = Math.max(0, Math.min(n - 1, i));
+    if (RD.sel && RD.sel.i !== t) rdDecoDeselect(true);
     RD.idx = t;
     var track = $('#readerTrack');
     if (!track) return;
@@ -1701,6 +1707,9 @@
   }
 
   function closeReader(fromPop) {
+    if (RD.decoDirty) rdDecoFlush();
+    rdDecoClearSel();
+    RD.decoPtrs = {};
     if (RD.edit) rdCommitEdit();
     if (!RD.open) return;
     RD.open = false;
@@ -1749,11 +1758,13 @@
     var s = null;
     stage.addEventListener('touchstart', function (ev) {
       if (RD.edit) { s = null; return; }          /* 편집 중엔 글자 선택·커서가 우선이라 넘김 금지 */
+      if (RD.sel) { s = null; return; }           /* 스티커를 고치는 중엔 좌우 넘김 금지 */
+      if (ev.target && ev.target.closest && ev.target.closest('.reader-deco .deco-item')) { s = null; return; }
       if (ev.touches.length !== 1) { s = null; return; }
       s = { x: ev.touches[0].clientX, y: ev.touches[0].clientY, dx: 0, dy: 0, lock: false };
     }, { passive: true });
     stage.addEventListener('touchmove', function (ev) {
-      if (RD.edit) return;
+      if (RD.edit || RD.sel) { s = null; return; }
       if (!s || ev.touches.length !== 1) return;
       var t = ev.touches[0];
       s.dx = t.clientX - s.x;
@@ -1908,6 +1919,436 @@
       if (isNaN(i)) { var sl = f.closest('.reader-slide'); i = sl ? Number(sl.getAttribute('data-ridx')) : RD.idx; }
       rdStartEdit(i, f.getAttribute('data-rfield'), { x: ev.clientX, y: ev.clientY });
     });
+  }
+
+  /* ─────────── 전체화면에서 스티커를 눌러 그 자리에서 고치기 (v1.1.4) ───────────
+     스티커를 누르면 점선으로 골라지고, 끌어서 옮기기 · 모서리 손잡이 · 두 손가락
+     으로 크기와 회전을 바꾸고, 아래 조작 바에서 회전·삭제·바꾸기를 합니다.
+     조작이 끝나면 0.5초 뒤(또는 선택을 풀 때) 자동으로 저장하고 목록 카드에도 바로 반영합니다. */
+  var RD_DECO_BASE = 52;
+
+  function rdDecoEntry(i) { return RD.list[i] || null; }
+
+  /* 배치 정보를 확보 (옛 일기는 stickers 배열에서 자리를 만들어 냅니다) */
+  function rdDecoEnsure(e) {
+    if (!e) return [];
+    if (!Array.isArray(e.deco)) e.deco = TH.decoFrom(e.stickers, null);
+    e.deco = e.deco.filter(function (d) { return d && ST.MAP[d.id]; });
+    return e.deco;
+  }
+
+  function rdDecoItemHTML(d, j) {
+    var s = ST.MAP[d.id];
+    if (!s) return '';
+    var size = Math.round(RD_DECO_BASE * d.s);
+    return '<span class="deco-item rd-stk" data-rstk="' + j + '" role="button" tabindex="0"' +
+      ' aria-label="' + esc(s.label) + ' 스티커, 눌러서 고치기"' +
+      ' style="left:' + d.x + '%;top:' + d.y + '%;transform:translate(-50%,-50%) rotate(' + d.r + 'deg);width:' + size + 'px;height:' + size + 'px">' +
+      ST.svg(s, size) + '</span>';
+  }
+
+  function rdDecoHTML(e, i) {
+    var deco = rdDecoEnsure(e);
+    return '<div class="reader-deco" data-rdeco="' + i + '">' + deco.map(function (d, j) {
+      return rdDecoItemHTML(d, j);
+    }).join('') + '</div>';
+  }
+
+  function rdDecoStyle(item, d) {
+    if (!item || !d) return;
+    var size = Math.round(RD_DECO_BASE * d.s);
+    item.style.left = d.x + '%';
+    item.style.top = d.y + '%';
+    item.style.width = size + 'px';
+    item.style.height = size + 'px';
+    item.style.transform = 'translate(-50%,-50%) rotate(' + d.r + 'deg)';
+  }
+
+  function rdNormDeg(v) { return Math.round((((v + 180) % 360 + 360) % 360 - 180) * 10) / 10; }
+
+  function rdDecoItemEl(i, j) {
+    return $('.reader-slide[data-ridx="' + i + '"] .reader-deco [data-rstk="' + j + '"]');
+  }
+
+  /* 한 장의 스티커 판을 다시 그림 (삭제·교체 뒤) — 선택은 그대로 이어 줌 */
+  function rdDecoRender(i, keepSel) {
+    var e = rdDecoEntry(i);
+    var sl = $('.reader-slide[data-ridx="' + i + '"]');
+    if (!e || !sl) return;
+    var layer = $('.reader-deco[data-rdeco="' + i + '"]', sl);
+    if (!layer) return;
+    var deco = rdDecoEnsure(e);
+    layer.innerHTML = deco.map(function (d, j) { return rdDecoItemHTML(d, j); }).join('');
+    if (keepSel && RD.sel && RD.sel.i === i) {
+      var item = rdDecoItemEl(i, RD.sel.j);
+      if (item) rdDecoPaintSel(item);
+      else { RD.sel = null; rdDecoBar(false); }
+    }
+  }
+
+  function rdDecoPaintSel(item) {
+    if (!item) return;
+    item.classList.add('on');
+    item.setAttribute('aria-pressed', 'true');
+    var sz = document.createElement('span');
+    sz.className = 'rd-handle rd-h-size';
+    sz.setAttribute('data-rrh', 'size');
+    sz.setAttribute('aria-hidden', 'true');
+    var rt = document.createElement('span');
+    rt.className = 'rd-handle rd-h-rot';
+    rt.setAttribute('data-rrh', 'rot');
+    rt.setAttribute('aria-hidden', 'true');
+    rt.textContent = '⟳';
+    item.appendChild(sz);
+    item.appendChild(rt);
+  }
+
+  function rdDecoClearSel() {
+    $$('.reader-deco .deco-item.on').forEach(function (el) {
+      el.classList.remove('on');
+      el.removeAttribute('aria-pressed');
+      $$('.rd-handle', el).forEach(function (h) { h.remove(); });
+    });
+    RD.sel = null;
+    document.body.classList.remove('rd-deco-on');
+    rdDecoBar(false);
+    rdPickClose(true);
+  }
+
+  function rdDecoSelect(i, j) {
+    var e = rdDecoEntry(i);
+    var deco = e ? rdDecoEnsure(e) : [];
+    if (!deco[j]) return;
+    if (RD.sel && (RD.sel.i !== i || RD.sel.j !== j)) rdDecoFlush();
+    rdDecoClearSel();
+    RD.sel = { i: i, j: j };
+    rdDecoPaintSel(rdDecoItemEl(i, j));
+    document.body.classList.add('rd-deco-on');
+    rdDecoBar(true);
+    try { if (navigator.vibrate) navigator.vibrate(8); } catch (err) {}
+  }
+
+  function rdDecoDeselect(save) {
+    var saved = save ? rdDecoFlush() : false;
+    rdDecoClearSel();
+    return saved;
+  }
+
+  /* 하단 조작 바 */
+  function rdDecoBar(on) {
+    var bar = $('#readerDecoBar');
+    if (!bar) return;
+    if (!on || !RD.sel) { bar.hidden = true; bar.innerHTML = ''; return; }
+    var e = rdDecoEntry(RD.sel.i);
+    var d = e && e.deco ? e.deco[RD.sel.j] : null;
+    var s = d ? ST.MAP[d.id] : null;
+    bar.hidden = false;
+    bar.innerHTML = '<b>✨ ' + esc(s ? s.label : '스티커') + '</b>' +
+      '<button type="button" class="wide" data-rdact="replace" aria-label="다른 스티커로 바꾸기">🎨 바꾸기</button>' +
+      '<button type="button" data-rdact="minus" aria-label="작게">－</button>' +
+      '<button type="button" data-rdact="plus" aria-label="크게">＋</button>' +
+      '<button type="button" data-rdact="rotl" aria-label="왼쪽으로 회전">⟲</button>' +
+      '<button type="button" data-rdact="rotr" aria-label="오른쪽으로 회전">⟳</button>' +
+      '<button type="button" class="del" data-rdact="del" aria-label="스티커 삭제">🗑</button>' +
+      '<button type="button" class="ok" data-rdact="done" aria-label="선택 해제">✔</button>';
+    $$('#readerDecoBar [data-rdact]').forEach(function (b) {
+      b.onclick = function (ev) { ev.stopPropagation(); rdDecoAction(b.getAttribute('data-rdact')); };
+    });
+  }
+
+  function rdDecoAction(act) {
+    if (!RD.sel) return;
+    var i = RD.sel.i, j = RD.sel.j;
+    var e = rdDecoEntry(i);
+    var deco = e ? rdDecoEnsure(e) : [];
+    var d = deco[j];
+    if (!d || !e) return;
+    if (act === 'replace') { rdPickOpen(); return; }
+    if (act === 'done') { rdDecoDeselect(true); return; }
+    if (act === 'del') {
+      deco.splice(j, 1);
+      RD.decoDirty = e;
+      rdDecoFlush();
+      RD.sel = null;
+      rdDecoClearSel();
+      rdDecoRender(i, false);
+      return;
+    }
+    if (act === 'plus') d.s = Math.round(Math.min(2.6, d.s + 0.1) * 100) / 100;
+    else if (act === 'minus') d.s = Math.round(Math.max(0.55, d.s - 0.1) * 100) / 100;
+    else if (act === 'rotl') d.r = rdNormDeg(d.r - 15);
+    else if (act === 'rotr') d.r = rdNormDeg(d.r + 15);
+    else return;
+    rdDecoStyle(rdDecoItemEl(i, j), d);
+    rdDecoTouch(e);
+  }
+
+  /* 자동 저장 — 조작 후 0.5초, 또는 선택을 풀 때 바로 */
+  function rdDecoTouch(e) {
+    RD.decoDirty = e;
+    if (RD.decoTimer) clearTimeout(RD.decoTimer);
+    RD.decoTimer = setTimeout(function () { rdDecoFlush(); }, 500);
+  }
+
+  function rdDecoFlush() {
+    if (RD.decoTimer) { clearTimeout(RD.decoTimer); RD.decoTimer = null; }
+    var e = RD.decoDirty;
+    if (!e) return false;
+    RD.decoDirty = null;
+    var deco = rdDecoEnsure(e).map(function (d) {
+      return { id: d.id, x: Math.round(d.x * 10) / 10, y: Math.round(d.y * 10) / 10, s: Math.round(d.s * 100) / 100, r: Math.round(d.r * 10) / 10 };
+    });
+    e.deco = deco;
+    e.stickers = deco.map(function (d) { return d.id; });
+    e.updatedAt = nowISO();
+    var rec = null;
+    for (var k = 0; k < state.diary.length; k++) {
+      if (state.diary[k] && state.diary[k].id === e.id) { rec = state.diary[k]; break; }
+    }
+    if (rec && rec !== e) { rec.deco = deco; rec.stickers = e.stickers.slice(); rec.updatedAt = e.updatedAt; }
+    try { saveState(); } catch (err) {}
+    try { renderDiary(); } catch (err2) {}
+    toast('저장했어요 ✨');
+    return true;
+  }
+
+  /* 스티커 바꾸기 — 46종 픽커 (자리·크기·회전은 그대로) */
+  function rdPickOpen() {
+    if (!RD.sel) return;
+    var p = $('#readerStickerPicker');
+    if (!p) return;
+    var t = $('#toast');
+    if (t) t.classList.remove('show');
+    rdPickBuild();
+    p.hidden = false;
+    var bar = $('#readerDecoBar');
+    if (bar) bar.hidden = true;
+  }
+
+  function rdPickClose(keepBar) {
+    var p = $('#readerStickerPicker');
+    if (p && !p.hidden) p.hidden = true;
+    if (!keepBar) { if (RD.sel) rdDecoBar(true); }
+  }
+
+  function rdPickBuild() {
+    var tabs = $('#rspTabs');
+    if (tabs && tabs.getAttribute('data-ready') !== '1' && ST.CATS) {
+      tabs.innerHTML = ST.CATS.map(function (c, i) {
+        return '<button type="button" data-rsptab="' + c.id + '" class="' + (i === 0 ? 'on' : '') + '">' + c.emoji + ' ' + c.name + '</button>';
+      }).join('');
+      $$('#rspTabs [data-rsptab]').forEach(function (b) {
+        b.onclick = function () {
+          $$('#rspTabs [data-rsptab]').forEach(function (x) { x.classList.toggle('on', x === b); });
+          rdPickGrid(b.getAttribute('data-rsptab'));
+        };
+      });
+      tabs.setAttribute('data-ready', '1');
+    }
+    var cur = $('#rspTabs .on');
+    rdPickGrid(cur ? cur.getAttribute('data-rsptab') : (ST.CATS && ST.CATS[0] ? ST.CATS[0].id : 'mood'));
+  }
+
+  function rdPickGrid(cat) {
+    var grid = $('#rspGrid');
+    if (!grid) return;
+    var e = RD.sel ? rdDecoEntry(RD.sel.i) : null;
+    var d = e && e.deco && RD.sel ? e.deco[RD.sel.j] : null;
+    grid.innerHTML = ST.byCat(cat).map(function (s) {
+      return '<button type="button" class="sticker-cell' + (d && d.id === s.id ? ' on' : '') + '" data-rsstk="' + s.id + '">' +
+        ST.svg(s, 42) + '<span class="stk-label">' + esc(s.label) + '</span></button>';
+    }).join('');
+    $$('#rspGrid [data-rsstk]').forEach(function (b) {
+      b.onclick = function () { rdPickChoose(b.getAttribute('data-rsstk')); };
+    });
+  }
+
+  function rdPickChoose(id) {
+    if (!RD.sel) { rdPickClose(); return; }
+    var i = RD.sel.i, j = RD.sel.j;
+    var e = rdDecoEntry(i);
+    var deco = e ? rdDecoEnsure(e) : [];
+    var d = deco[j];
+    rdPickClose(true);
+    if (!d || !e) { rdDecoClearSel(); return; }
+    if (d.id === id) { rdPickClose(); return; }
+    d.id = id;
+    rdDecoRender(i, true);
+    rdDecoBar(true);
+    RD.decoDirty = e;
+    rdDecoFlush();
+  }
+
+  /* ── 손가락 조작: 끌어 옮기기 · 모서리로 크기 · 두 손가락으로 크기+회전 ── */
+  var rdg = { mode: null, i: -1, j: -1, item: null, rect: null, cx: 0, cy: 0, sx: 0, sy: 0,
+              ox: 0, oy: 0, os: 1, or: 0, startAng: 0, startDist: 0, moved: false, pid: null };
+
+  function rdDecoCenter(d, rect) {
+    return { x: rect.left + (d.x / 100) * rect.width, y: rect.top + (d.y / 100) * rect.height };
+  }
+
+  function rdPtrCount() { var n = 0; for (var k in RD.decoPtrs) n++; return n; }
+
+  function rdBindReaderDeco() {
+    var stage = $('#readerStage');
+    if (!stage || stage.getAttribute('data-rddeco') === '1') return;
+    stage.setAttribute('data-rddeco', '1');
+    stage.addEventListener('pointerdown', rdDecoDown, true);
+    document.addEventListener('pointermove', rdDecoMove, { passive: false });
+    document.addEventListener('pointerup', rdDecoUp, true);
+    document.addEventListener('pointercancel', rdDecoUp, true);
+    /* 선택한 스티커 바깥을 누르면 선택 해제(그 탭으로 글자 편집은 열지 않음) */
+    stage.addEventListener('click', function (ev) {
+      if (!RD.open || !RD.sel) return;
+      if (ev.target && ev.target.closest && ev.target.closest('.reader-deco .deco-item, .rd-handle')) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      rdDecoDeselect(true);
+    }, true);
+    /* 키보드: 스티커에 초점을 두고 Enter/Space 로 선택 */
+    stage.addEventListener('keydown', function (ev) {
+      var item = ev.target && ev.target.closest ? ev.target.closest('.reader-deco .deco-item') : null;
+      if (!item) return;
+      if (ev.key === 'Enter' || ev.key === ' ' || ev.key === 'Spacebar') {
+        ev.preventDefault();
+        var sl = item.closest('.reader-slide');
+        if (!sl) return;
+        rdDecoSelect(Number(sl.getAttribute('data-ridx')), Number(item.getAttribute('data-rstk')));
+      }
+    }, true);
+  }
+
+  function rdDecoDown(ev) {
+    if (!RD.open) return;
+    if (!$('#diaryReader') || $('#diaryReader').hidden) return;
+    if (lbIsOpen() || !$('#diarySheet').hidden || !$('#payBackdrop').hidden) return;
+    if (ev.pointerType === 'mouse' && ev.button !== 0) return;
+    if (RD.edit) return;                        /* 글자 편집 중엔 스티커 선택 없음 */
+    var item = ev.target && ev.target.closest ? ev.target.closest('.reader-deco .deco-item') : null;
+    if (!item && !RD.sel) return;
+    RD.decoPtrs[ev.pointerId] = { x: ev.clientX, y: ev.clientY };
+    if (rdPtrCount() >= 2) {
+      if (RD.sel) { rdPinchStart(); ev.preventDefault(); }
+      return;
+    }
+    if (!item) return;
+    ev.preventDefault();
+    var sl = item.closest('.reader-slide');
+    var i = sl ? Number(sl.getAttribute('data-ridx')) : RD.idx;
+    var j = Number(item.getAttribute('data-rstk'));
+    var e = rdDecoEntry(i);
+    var deco = e ? rdDecoEnsure(e) : [];
+    var d = deco[j];
+    if (!d) return;
+    if (!(RD.sel && RD.sel.i === i && RD.sel.j === j)) rdDecoSelect(i, j);
+    item = rdDecoItemEl(i, j) || item;
+    var layer = item.closest('.reader-deco');
+    if (!layer) return;
+    var rect = layer.getBoundingClientRect();
+    var c = rdDecoCenter(d, rect);
+    var handle = ev.target.closest('.rd-handle');
+    rdg.mode = handle ? (handle.getAttribute('data-rrh') === 'rot' ? 'rot' : 'size') : 'move';
+    rdg.i = i; rdg.j = j; rdg.item = item; rdg.rect = rect; rdg.cx = c.x; rdg.cy = c.y;
+    rdg.ox = d.x; rdg.oy = d.y; rdg.os = d.s; rdg.or = d.r;
+    rdg.sx = ev.clientX; rdg.sy = ev.clientY; rdg.pid = ev.pointerId; rdg.moved = false;
+    rdg.startAng = Math.atan2(ev.clientY - c.y, ev.clientX - c.x);
+    rdg.startDist = Math.hypot(ev.clientX - c.x, ev.clientY - c.y) || 1;
+    try { item.setPointerCapture(ev.pointerId); } catch (err) {}
+  }
+
+  function rdDecoMove(ev) {
+    if (RD.decoPtrs[ev.pointerId]) RD.decoPtrs[ev.pointerId] = { x: ev.clientX, y: ev.clientY };
+    if (rdg.mode === 'pinch') { rdPinchMove(ev); return; }
+    if (!rdg.mode || !RD.sel) return;
+    var e = rdDecoEntry(rdg.i);
+    var deco = e ? rdDecoEnsure(e) : [];
+    var d = deco[rdg.j];
+    if (!d) return;
+    if (rdg.mode === 'move') {
+      var nx = rdg.ox + ((ev.clientX - rdg.sx) / Math.max(1, rdg.rect.width)) * 100;
+      var ny = rdg.oy + ((ev.clientY - rdg.sy) / Math.max(1, rdg.rect.height)) * 100;
+      d.x = Math.round(TH.clamp(nx, 2, 98) * 10) / 10;
+      d.y = Math.round(TH.clamp(ny, 3, 97) * 10) / 10;
+    } else if (rdg.mode === 'size') {
+      var dist = Math.hypot(ev.clientX - rdg.cx, ev.clientY - rdg.cy);
+      d.s = Math.round(TH.clamp(rdg.os * (dist / Math.max(1, rdg.startDist)), 0.55, 2.6) * 100) / 100;
+    } else if (rdg.mode === 'rot') {
+      var ang = Math.atan2(ev.clientY - rdg.cy, ev.clientX - rdg.cx);
+      d.r = rdNormDeg(rdg.or + (ang - rdg.startAng) * 180 / Math.PI);
+    }
+    rdg.moved = true;
+    rdDecoStyle(rdg.item, d);
+    if (ev.cancelable) ev.preventDefault();
+  }
+
+  function rdDecoUp(ev) {
+    if (RD.decoPtrs[ev.pointerId]) delete RD.decoPtrs[ev.pointerId];
+    if (rdg.mode === 'pinch') {
+      if (rdPtrCount() < 2) {
+        var pe = rdDecoEntry(rdg.i);
+        var moved = rdg.moved;
+        rdg.mode = null; rdg.moved = false; rdg.item = null;
+        if (moved && pe) rdDecoTouch(pe);
+      }
+      return;
+    }
+    if (!rdg.mode) return;
+    var e = rdDecoEntry(rdg.i);
+    var moved2 = rdg.moved;
+    var item = rdg.item, pid = rdg.pid;
+    rdg.mode = null; rdg.item = null; rdg.moved = false; rdg.pid = null;
+    try { if (item && pid != null) item.releasePointerCapture(pid); } catch (err) {}
+    if (moved2 && e) rdDecoTouch(e);
+  }
+
+  function rdPinchStart() {
+    if (!RD.sel) return;
+    var e = rdDecoEntry(RD.sel.i);
+    var deco = e ? rdDecoEnsure(e) : [];
+    var d = deco[RD.sel.j];
+    var item = rdDecoItemEl(RD.sel.i, RD.sel.j);
+    if (!d || !item) return;
+    var layer = item.closest('.reader-deco');
+    if (!layer) return;
+    var keys = Object.keys(RD.decoPtrs);
+    var p1 = RD.decoPtrs[keys[0]], p2 = RD.decoPtrs[keys[1]];
+    var rect = layer.getBoundingClientRect();
+    var c = rdDecoCenter(d, rect);
+    rdg.mode = 'pinch'; rdg.i = RD.sel.i; rdg.j = RD.sel.j; rdg.item = item;
+    rdg.cx = c.x; rdg.cy = c.y; rdg.os = d.s; rdg.or = d.r; rdg.moved = false;
+    if (p1 && p2) {
+      rdg.pinchReady = true;
+      rdg.startDist = Math.hypot(p2.x - p1.x, p2.y - p1.y) || 1;
+      rdg.startAng = Math.atan2(p2.y - p1.y, p2.x - p1.x);
+    } else {
+      rdg.pinchReady = false;
+      rdg.startDist = 1; rdg.startAng = 0;
+    }
+  }
+
+  function rdPinchMove(ev) {
+    var keys = Object.keys(RD.decoPtrs);
+    if (keys.length < 2) return;
+    var p1 = RD.decoPtrs[keys[0]], p2 = RD.decoPtrs[keys[1]];
+    if (!p1 || !p2) return;
+    if (!rdg.pinchReady) {
+      /* 첫 두 손가락 위치가 잡힌 뒤 기준을 잡음 */
+      rdg.pinchReady = true;
+      rdg.startDist = Math.hypot(p2.x - p1.x, p2.y - p1.y) || 1;
+      rdg.startAng = Math.atan2(p2.y - p1.y, p2.x - p1.x);
+      return;
+    }
+    var e = rdDecoEntry(rdg.i);
+    var deco = e ? rdDecoEnsure(e) : [];
+    var d = deco[rdg.j];
+    if (!d) return;
+    var dist = Math.hypot(p2.x - p1.x, p2.y - p1.y) || 1;
+    var ang = Math.atan2(p2.y - p1.y, p2.x - p1.x);
+    d.s = Math.round(TH.clamp(rdg.os * (dist / rdg.startDist), 0.55, 2.6) * 100) / 100;
+    d.r = rdNormDeg(rdg.or + (ang - rdg.startAng) * 180 / Math.PI);
+    rdg.moved = true;
+    rdDecoStyle(rdg.item, d);
+    if (ev.cancelable) ev.preventDefault();
   }
 
   /* ─────────── 보관함 ─────────── */
@@ -2459,31 +2900,73 @@
     /* 사진 크게 보기 */
     bindLightbox();
 
-    /* 일기 전체화면 보기 — 글자를 누르면 그 자리에서 이어 쓰기 */
+    /* 일기 전체화면 보기 — 글자를 누르면 그 자리에서 이어 쓰기, 스티커를 누르면 그 자리에서 고치기 */
     rdBindInlineEdit();
+    rdBindReaderDeco();
     $('#readerDone').onclick = function () { rdCommitEdit(); };
     $('#readerBack').onclick = function () {
       if (RD.edit) { rdCommitEdit(); return; }
+      if (RD.decoDirty) rdDecoFlush();
+      rdDecoClearSel();
       closeReader(false);
     };
-    $('#readerPrev').onclick = function () { if (RD.edit) rdCommitEdit(); rdGoTo(RD.idx - 1); };
-    $('#readerNext').onclick = function () { if (RD.edit) rdCommitEdit(); rdGoTo(RD.idx + 1); };
+    $('#readerPrev').onclick = function () {
+      if (RD.edit) rdCommitEdit();
+      if (RD.sel) rdDecoDeselect(true);
+      rdGoTo(RD.idx - 1);
+    };
+    $('#readerNext').onclick = function () {
+      if (RD.edit) rdCommitEdit();
+      if (RD.sel) rdDecoDeselect(true);
+      rdGoTo(RD.idx + 1);
+    };
     $('#readerWrite').onclick = function () {
       if (RD.edit) rdCommitEdit();
+      if (RD.sel) rdDecoDeselect(true);
       var e = RD.list[RD.idx];
       openEditor(null, e ? e.date : (state.selectedDate || todayStr()));
     };
+    if ($('#rspClose')) $('#rspClose').onclick = function () { rdPickClose(); };
+    if ($('#readerStickerPicker')) $('#readerStickerPicker').onclick = function (ev) {
+      if (ev.target === this) rdPickClose();
+    };
     rdBindSwipe();
-    /* 키보드 ←/→ — 라이트박스·작성창이 열려 있거나 글자 편집 중이면 커서 이동에 양보 */
+    /* 키보드 ←/→ — 스티커를 골랐으면 스티커를 옮기고, 아니면 일기 넘김 (라이트박스·작성창·글자 편집 중엔 양보) */
     document.addEventListener('keydown', function (e) {
       if (!RD.open || lbIsOpen() || !$('#diarySheet').hidden || RD.edit) return;
+      if (RD.sel) {
+        var se = rdDecoEntry(RD.sel.i);
+        var sd = se && se.deco ? se.deco[RD.sel.j] : null;
+        if (!sd) return;
+        if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); rdDecoAction('del'); return; }
+        var stp = e.shiftKey ? 5 : 1;
+        if (e.key === 'ArrowLeft') sd.x = Math.round(TH.clamp(sd.x - stp, 2, 98) * 10) / 10;
+        else if (e.key === 'ArrowRight') sd.x = Math.round(TH.clamp(sd.x + stp, 2, 98) * 10) / 10;
+        else if (e.key === 'ArrowUp') sd.y = Math.round(TH.clamp(sd.y - stp, 3, 97) * 10) / 10;
+        else if (e.key === 'ArrowDown') sd.y = Math.round(TH.clamp(sd.y + stp, 3, 97) * 10) / 10;
+        else return;
+        e.preventDefault();
+        rdDecoStyle(rdDecoItemEl(RD.sel.i, RD.sel.j), sd);
+        rdDecoTouch(se);
+        return;
+      }
       if (e.key === 'ArrowLeft') { e.preventDefault(); rdGoTo(RD.idx - 1); }
       else if (e.key === 'ArrowRight') { e.preventDefault(); rdGoTo(RD.idx + 1); }
     });
-    /* 안드로이드 뒤로가기(제스처·버튼) → 편집 중이면 저장만, 아니면 전체화면 닫기 */
+    /* 안드로이드 뒤로가기(제스처·버튼) → 스티커·글자 편집 중이면 저장만, 아니면 전체화면 닫기 */
     window.addEventListener('popstate', function () {
       if (RD.expectPop) { RD.expectPop = false; return; }
       if (!RD.open) return;
+      if (!$('#readerStickerPicker').hidden) {
+        rdPickClose();
+        try { history.pushState({ harudamReader: 1 }, ''); RD.histPushed = true; } catch (e) {}
+        return;
+      }
+      if (RD.sel) {
+        rdDecoDeselect(true);
+        try { history.pushState({ harudamReader: 1 }, ''); RD.histPushed = true; } catch (e) {}
+        return;
+      }
       if (RD.edit) {
         rdCommitEdit();
         try { history.pushState({ harudamReader: 1 }, ''); RD.histPushed = true; } catch (e) {}
@@ -2507,6 +2990,8 @@
     document.addEventListener('keydown', function (e) {
       if (e.key !== 'Escape') return;
       if (lbIsOpen()) return closeLightbox();
+      if (!$('#readerStickerPicker').hidden) return rdPickClose();
+      if (RD.sel) return rdDecoDeselect(true);
       if (RD.edit) return rdCommitEdit();
       if (!$('#payBackdrop').hidden) return closePay();
       if (!$('#diarySheet').hidden) return closeEditor();
@@ -2517,6 +3002,7 @@
     document.addEventListener('visibilitychange', function () {
       if (!document.hidden) return;
       if (RD.edit) rdCommitEdit();
+      if (RD.decoDirty) rdDecoFlush();
       if (rec.active) stopRecording();
     });
   }
