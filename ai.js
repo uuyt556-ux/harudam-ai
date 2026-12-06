@@ -1,6 +1,7 @@
 /* ============================================================
    하루담 — Gemini 연결 (사용자 본인 API 키)
-   · /v1beta/models 동적 탐색 + 최신 Flash 우선 + 4개 이상 자동 폴백
+   · /v1beta/models 동적 탐색 + 세대별 후보 혼합(4개)
+   · 429(무료 한도) · 5xx 에서도 다음 모델로 자동 폴백
    · 모든 요청 15초 타임아웃 → 실패 시 규칙 기반 정리로 즉시 대체
    ============================================================ */
 (function (global) {
@@ -12,6 +13,7 @@
   var CACHE_KEY = 'harudam.models';
   var GOOD_KEY = 'harudam.modelGood';
   var TTL = 6 * 60 * 60 * 1000;
+  var GOOD_TTL = 7 * 24 * 60 * 60 * 1000;
 
   /* 목록 조회가 실패해도 시도할 정적 후보 (2026-12 기준) */
   var FALLBACK = [
@@ -30,6 +32,17 @@
   function sset(k, v) { try { sessionStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
   function fp(key) { return String(key || '').slice(-6); }
 
+  /* 성공 모델 기억: 세션은 물론 localStorage에도 남겨 앱을 다시 열어도 바로 그 모델부터 */
+  function gget(k) {
+    try { var v = sessionStorage.getItem(k); if (v) return JSON.parse(v); } catch (e) {}
+    try { var w = localStorage.getItem(k); if (w) return JSON.parse(w); } catch (e) {}
+    return null;
+  }
+  function gset(k, v) {
+    try { sessionStorage.setItem(k, JSON.stringify(v)); } catch (e) {}
+    try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {}
+  }
+
   function rank(id) {
     var n = String(id || '').replace(/^models\//, '');
     var s = 0;
@@ -44,10 +57,41 @@
     return s;
   }
 
+  function modelId(x) { return String(x || '').replace(/^models\//, ''); }
+  /* 세대 번호 — gemini-2.5-flash-lite → 250, gemini-3.8-flash → 380 */
+  function gen(id) {
+    var m = String(id || '').match(/^gemini-(\d+)(?:\.(\d+))?/);
+    return m ? Number(m[1]) * 100 + Number(m[2] || 0) : 0;
+  }
+  function kind(id) {
+    var s = String(id || '');
+    if (/flash-lite/.test(s)) return 'lite';
+    if (/pro/.test(s)) return 'pro';
+    if (/flash/.test(s)) return 'flash';
+    return 'other';
+  }
+  /* 무료 등급 한도가 넉넉한 세대(2.x 이하)인지 — 3.x는 무료 키에서 429가 잦다 */
+  function isFreeGenerous(id) { var g = gen(id); return g > 0 && g < 300; }
+  function isPreview(id) { return /preview|experimental|exp-|thinking/i.test(String(id || '')); }
+  function newestFirst(a, b) {
+    var ga = gen(a), gb = gen(b);
+    if (ga !== gb) return gb - ga;
+    return (isPreview(a) ? 1 : 0) - (isPreview(b) ? 1 : 0);
+  }
+  /* 풀에서 조건에 맞는 모델 하나. preferFree면 무료 한도가 넉넉한 세대를 먼저. */
+  function pickModel(pool, match, preferFree) {
+    var list = (pool || []).filter(match);
+    if (preferFree) {
+      var free = list.filter(isFreeGenerous).sort(newestFirst);
+      if (free.length) return free[0];
+    }
+    return list.sort(newestFirst)[0] || '';
+  }
+
   function pick(list) {
     var seen = {}, out = [];
     (list || []).forEach(function (m) {
-      var id = String((m && m.name) || '').replace(/^models\//, '');
+      var id = modelId(m && m.name);
       if (!id || seen[id] || SKIP.test(id)) return;
       var methods = (m && m.supportedGenerationMethods) || [];
       if (methods.indexOf('generateContent') === -1) return;
@@ -98,18 +142,64 @@
     return found;
   }
 
+  /* ── 모델 후보 조합 (v1.1.5) ─────────────────────────────
+     무료 키는 모델마다 한도가 따로 잡혀 있고 3.x 계열은 무료 한도가 0이거나
+     매우 낮아 429가 잦다. 예전에는 점수 상위 4개를 잘라 3.x만 후보가 됐고
+     무료 한도가 넉넉한 2.5-flash-lite·2.0-flash·flash-latest는 빠졌다.
+     → 이제는 세대·계열을 섞어 4개를 고른다.
+       1) 이전에 성공한 모델  2) 최신 3.x flash 1개
+       3) 2.5-flash-lite(무료 한도가 넉넉한 경량)  4) 2.0-flash · flash-latest */
   async function candidates(key) {
     var f = fp(key);
     var found = await discover(key, false);
-    var good = sget(GOOD_KEY);
-    var goodId = good && good.fp === f ? good.id : '';
-    var out = [], seen = {};
-    [goodId].concat(found, FALLBACK).forEach(function (id) {
-      id = String(id || '').replace(/^models\//, '');
-      if (!id || seen[id]) return;
+    var good = gget(GOOD_KEY);
+    var goodId = good && good.fp === f && (!good.t || Date.now() - good.t < GOOD_TTL) ? modelId(good.id) : '';
+
+    var known = [], seen = {};
+    (found || []).concat(FALLBACK).forEach(function (raw) {
+      var id = modelId(raw);
+      if (!id || seen[id] || SKIP.test(id)) return;
       seen[id] = true;
-      out.push(id);
+      known.push(id);
     });
+    var live = [];
+    var seenLive = {};
+    (found || []).forEach(function (raw) {
+      var id = modelId(raw);
+      if (!id || seenLive[id] || SKIP.test(id)) return;
+      seenLive[id] = true;
+      live.push(id);
+    });
+
+    var out = [], used = {};
+    function add(id) {
+      id = modelId(id);
+      if (!id || used[id] || SKIP.test(id)) return false;
+      used[id] = true;
+      out.push(id);
+      return true;
+    }
+
+    /* 1) 이전에 성공한 모델 — 같은 키면 가장 믿을 만하다 */
+    add(goodId);
+    /* 2) 최신 3.x flash 1개 (목록에 실제로 있는 모델 우선) */
+    add(pickModel(live, function (id) { return kind(id) === 'flash' && gen(id) >= 300; }, false) ||
+        pickModel(known, function (id) { return kind(id) === 'flash' && gen(id) >= 300; }, false));
+    /* 3) 무료 한도가 넉넉한 경량 모델 — 2.5-flash-lite 우선 */
+    if (!add('gemini-2.5-flash-lite')) {
+      add(pickModel(known, function (id) { return kind(id) === 'lite' && isFreeGenerous(id); }, true));
+    }
+    /* 4) 안정 구세대·별칭 */
+    add('gemini-2.0-flash');
+    add('gemini-flash-latest');
+
+    /* 자리가 남으면 무료 한도가 넉넉한 모델 → 그다음 나머지(pro 제외)로 채운다 */
+    for (var i = 0; i < known.length && out.length < MAX_TRY; i++) {
+      if (isFreeGenerous(known[i]) && kind(known[i]) !== 'pro') add(known[i]);
+    }
+    for (var j = 0; j < known.length && out.length < MAX_TRY; j++) {
+      if (kind(known[j]) !== 'pro') add(known[j]);
+    }
     return { list: out.slice(0, MAX_TRY), all: out };
   }
 
@@ -121,17 +211,27 @@
     if (status !== 400) return false;
     return /no longer available|not found|not supported|does not exist|unsupported model|is not available|is not supported/i.test(msg || '');
   }
+  /* 이 모델이 지금 붐비거나 무료 할당량이 찬 상태(429·5xx) — 다른 모델로 넘어갈 신호 */
+  function modelBusy(status, msg) {
+    if (status === 429 || status >= 500) return true;
+    return /RESOURCE_EXHAUSTED|rate.?limit|quota|too many requests|overloaded|temporarily unavailable|service unavailable|internal error/i.test(msg || '');
+  }
   function apiError(status, txt) {
     var msg = errText(txt);
     if (status === 400 && /API key not valid|API_KEY_INVALID|invalid api key/i.test(msg)) return 'API 키가 올바르지 않아요. AI Studio에서 키를 다시 확인해 주세요.';
     if (status === 403) return '이 API 키로는 호출 권한이 없어요. (403) ' + msg;
     if (status === 429) return '오늘 무료 호출 한도를 넘었어요. 잠시 후 다시 시도해 주세요. (429)';
-    if (status >= 500) return 'Gemini 서버가 잠시 응답하지 않아요. 규칙 기반 정리로 대신했어요.';
+    if (status >= 500) return 'Gemini 서버가 잠시 응답하지 않아요. 규칙 기반 정리로 대신했어요. (' + status + ')';
     return msg || ('Gemini 오류 (' + status + ')');
   }
 
+  /* ── 모델별 호출 + 자동 폴백 (v1.1.5) ────────────────────
+     · 404 / 400(modelGone) → 다음 모델
+     · 429(무료 한도) / 5xx(서버 혼잡) → 마지막 후보가 아니면 다음 모델
+     · 400 invalid key / 403 등 인증·키 오류 → 다른 모델도 소용없으니 즉시 중단
+     · 모두 429면 그때만 429 안내를 던진다 */
   async function tryModels(key, body, models) {
-    var last = '';
+    var busy = null, gone = null;
     for (var i = 0; i < models.length; i++) {
       var model = models[i];
       var res, txt;
@@ -144,15 +244,16 @@
       }
       txt = await res.text();
       if (res.ok) {
-        sset(GOOD_KEY, { fp: fp(key), id: model, t: Date.now() });
+        gset(GOOD_KEY, { fp: fp(key), id: model, t: Date.now() });
         return { model: model, text: txt };
       }
       var msg = errText(txt);
-      if (modelGone(res.status, msg) && i < models.length - 1) { last = msg; continue; }
-      if (modelGone(res.status, msg)) return { gone: true, msg: msg, tried: models.slice(0, i + 1) };
+      if (modelBusy(res.status, msg)) { busy = { status: res.status, txt: txt }; continue; }
+      if (modelGone(res.status, msg)) { gone = { status: res.status, txt: txt }; continue; }
       throw new Error(apiError(res.status, txt));
     }
-    return { gone: true, msg: last, tried: models };
+    if (busy) throw new Error(apiError(busy.status, busy.txt));
+    return { gone: true, msg: gone ? errText(gone.txt) : '', tried: models };
   }
 
   function extractJson(txt) {
@@ -200,6 +301,8 @@
     var c = await candidates(key);
     var r = await tryModels(key, body, c.list);
     if (!r.model) {
+      /* 후보가 전부 사라진 모델이면 목록을 새로 받아 새 모델까지 한 번 더 시도.
+         429·5xx는 목록을 새로 받아도 달라지지 않으므로 여기 오지 않는다. */
       await discover(key, true);
       var c2 = await candidates(key);
       var fresh = c2.all.filter(function (id) { return c.list.indexOf(id) === -1; }).slice(0, MAX_TRY);
@@ -210,7 +313,7 @@
     return { data: json, model: r.model };
   }
 
-  /* 연결 테스트: 모델 목록 + 짧은 생성 1회 */
+  /* 연결 테스트: 후보 4개를 끝까지 시도해 1개라도 되면 연결됨 */
   async function test(key) {
     if (!key || key.length < 20) throw new Error('API 키를 먼저 입력해 주세요.');
     var c = await candidates(key);
@@ -219,13 +322,14 @@
       contents: [{ role: 'user', parts: [{ text: '연결 확인. "하루담 연결됨"이라고만 답해.' }] }],
       generationConfig: { temperature: 0, maxOutputTokens: 32 }
     };
-    var r = await tryModels(key, body, c.list.slice(0, 2));
+    var r = await tryModels(key, body, c.list);
     if (!r.model) throw new Error('모델은 보이지만 호출이 막혔어요. 새 API 키를 만들어 주세요.');
     return { model: r.model, candidates: c.all.length };
   }
 
   global.HDGemini = {
     TIMEOUT: TIMEOUT, organize: organize, test: test,
-    discover: discover, candidates: candidates, extractJson: extractJson, readAnswer: readAnswer, FALLBACK: FALLBACK
+    discover: discover, candidates: candidates, extractJson: extractJson, readAnswer: readAnswer,
+    tryModels: tryModels, FALLBACK: FALLBACK, MAX_TRY: MAX_TRY
   };
 })(typeof window !== 'undefined' ? window : globalThis);
