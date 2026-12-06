@@ -1025,8 +1025,7 @@
     return '<article class="entry-card themed" data-entry="' + e.id + '">' +
       '<div class="entry-paper hd-paper hd-theme-' + theme.id + '" style="font-family:' + esc(fnt.family) + '">' +
       '<div class="entry-top"><span class="entry-date">' + (d.getMonth() + 1) + '월 ' + d.getDate() + '일 · ' + wd + '</span>' +
-      (e.mood ? '<span class="entry-mood">' + esc(e.mood) + '</span>' : '') +
-      '<span class="fine" style="margin:0 0 0 auto">' + (e.updatedAt ? fmtDate(e.updatedAt) : '') + '</span></div>' +
+      (e.mood ? '<span class="entry-mood">' + esc(e.mood) + '</span>' : '') + '</div>' +
       (e.title ? '<h3 class="entry-title">' + esc(e.title) + '</h3>' : '') +
       (e.body ? '<p class="entry-body">' + esc(e.body) + '</p>' : '') +
       '<div class="deco-layer">' + TH.decoHTML(deco, 46, ST) + '</div>' +
