@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  var APP = { name: '하루담', en: 'HaruDam', version: '1.1.0', contact: 'uuyt556@gmail.com' };
+  var APP = { name: '하루담', en: 'HaruDam', version: '1.1.1', contact: 'uuyt556@gmail.com' };
   var ST = window.HDStickers;
   var ENG = window.HDEngine;
   var TH = window.HDTheme;
@@ -1031,9 +1031,9 @@
       '<div class="deco-layer">' + TH.decoHTML(deco, 46, ST) + '</div>' +
       '<div class="paper-foot"><span>' + theme.icon + ' ' + esc(theme.name) + '</span><span>' + esc(fnt.name) + '</span></div>' +
       '</div>' +
-      (photos.length ? '<div class="entry-photos">' + photos.slice(0, 6).map(function (p) {
-        return '<img src="' + p.data + '" alt="일기 사진" loading="lazy">';
-      }).join('') + (photos.length > 6 ? '<div class="photo-thumb" style="display:grid;place-items:center;font-size:12px;color:#8C86A0">+' + (photos.length - 6) + '</div>' : '') + '</div>' : '') +
+      (photos.length ? '<div class="entry-photos">' + photos.slice(0, 6).map(function (p, i) {
+        return '<img src="' + p.data + '" alt="일기 사진 ' + (i + 1) + '" loading="lazy" data-photo="' + e.id + '" data-pi="' + i + '" tabindex="0" role="button">';
+      }).join('') + (photos.length > 6 ? '<div class="photo-more" data-photo="' + e.id + '" data-pi="6" role="button" tabindex="0">+' + (photos.length - 6) + '</div>' : '') + '</div>' : '') +
       (audio ? '<audio class="entry-audio" controls preload="none" src="' + audio.data + '"></audio>' : '') +
       '<div class="entry-foot"><span class="fine" style="margin:0">' + [stickers.length ? '스티커 ' + stickers.length : '', photos.length ? '사진 ' + photos.length : '', audio ? '음성' : ''].filter(Boolean).join(' · ') + '</span>' +
       '<span class="entry-tools"><button type="button" data-edit="' + e.id + '">수정</button><button type="button" data-delentry="' + e.id + '">삭제</button></span></div>' +
@@ -1041,6 +1041,22 @@
   }
 
   function bindEntryCards(root) {
+    /* 사진 썸네일 → 크게 보기 */
+    $$('[data-photo]', root).forEach(function (el) {
+      var open = function () {
+        var en = state.diary.filter(function (x) { return x.id === el.getAttribute('data-photo'); })[0];
+        if (!en || !en.photoIds || !en.photoIds.length) return;
+        var list = en.photoIds.map(function (id, k) {
+          var m = mediaCache[id];
+          return m ? { data: m.data, alt: '일기 사진 ' + (k + 1) } : null;
+        }).filter(Boolean);
+        openLightbox(list, Number(el.getAttribute('data-pi')) || 0);
+      };
+      el.onclick = open;
+      el.onkeydown = function (ev) {
+        if (ev.key === 'Enter' || ev.key === ' ' || ev.key === 'Spacebar') { ev.preventDefault(); open(); }
+      };
+    });
     $$('[data-edit]', root).forEach(function (b) {
       b.onclick = function () { openEditor(b.getAttribute('data-edit')); };
     });
@@ -1105,7 +1121,7 @@
   function renderEditorPhotos() {
     var ed = state.editing; if (!ed) return;
     $('#photoStrip').innerHTML = ed.photos.map(function (p, i) {
-      return '<div class="photo-thumb"><img src="' + p.data + '" alt="첨부 사진 ' + (i + 1) + '">' +
+      return '<div class="photo-thumb"><img src="' + p.data + '" alt="첨부 사진 ' + (i + 1) + '" data-epi="' + i + '" tabindex="0" role="button">' +
         '<button type="button" data-rmphoto="' + i + '" aria-label="사진 삭제">✕</button></div>';
     }).join('');
     $$('#photoStrip [data-rmphoto]').forEach(function (b) {
@@ -1113,6 +1129,17 @@
         var i = Number(b.getAttribute('data-rmphoto'));
         ed.photos.splice(i, 1);
         renderEditorPhotos();
+      };
+    });
+    /* 미리보기 사진 클릭 → 크게 보기 (× 버튼은 삭제만) */
+    $$('#photoStrip img[data-epi]').forEach(function (img) {
+      var open = function () {
+        var list = ed.photos.map(function (p, k) { return { data: p.data, alt: '첨부 사진 ' + (k + 1) }; });
+        openLightbox(list, Number(img.getAttribute('data-epi')) || 0);
+      };
+      img.onclick = open;
+      img.onkeydown = function (ev) {
+        if (ev.key === 'Enter' || ev.key === ' ' || ev.key === 'Spacebar') { ev.preventDefault(); open(); }
       };
     });
   }
@@ -1746,6 +1773,90 @@
   }
   function closePay() { $('#payBackdrop').hidden = true; }
 
+  /* ─────────── 사진 크게 보기(라이트박스) ─────────── */
+  var LB = { list: [], idx: 0, open: false, prevOverflow: '' };
+
+  function lbIsOpen() { return LB.open; }
+
+  function openLightbox(list, start) {
+    list = (list || []).filter(function (x) { return x && x.data; });
+    if (!list.length) return;
+    LB.list = list;
+    LB.idx = Math.max(0, Math.min(list.length - 1, Number(start) || 0));
+    LB.prevOverflow = document.body.style.overflow;
+    LB.open = true;
+    var box = $('#photoLightbox');
+    box.classList.toggle('multi', list.length > 1);
+    $('#lbPrev').hidden = list.length < 2;
+    $('#lbNext').hidden = list.length < 2;
+    lbRender();
+    box.hidden = false;
+    document.body.classList.add('lb-open');
+    document.body.style.overflow = 'hidden';
+    try { $('#lbClose').focus({ preventScroll: true }); } catch (e) {}
+  }
+
+  function lbRender() {
+    var p = LB.list[LB.idx];
+    if (!p) return;
+    var img = $('#lbImg');
+    img.src = p.data;
+    img.alt = (p.alt || '일기 사진') + ' 크게 보기';
+    var count = $('#lbCount');
+    count.textContent = (LB.idx + 1) + ' / ' + LB.list.length;
+    count.hidden = LB.list.length < 2;
+  }
+
+  function lbGo(step) {
+    if (!LB.open || LB.list.length < 2) return;
+    LB.idx = (LB.idx + step + LB.list.length) % LB.list.length;
+    lbRender();
+  }
+
+  function closeLightbox() {
+    if (!LB.open) return;
+    LB.open = false;
+    $('#photoLightbox').hidden = true;
+    $('#lbImg').removeAttribute('src');
+    LB.list = [];
+    document.body.classList.remove('lb-open');
+    document.body.style.overflow = LB.prevOverflow || '';
+  }
+
+  function bindLightbox() {
+    var box = $('#photoLightbox');
+    if (!box || box.getAttribute('data-bound')) return;
+    box.setAttribute('data-bound', '1');
+    $('#lbClose').onclick = function (ev) { ev.stopPropagation(); closeLightbox(); };
+    $('#lbPrev').onclick = function (ev) { ev.stopPropagation(); lbGo(-1); };
+    $('#lbNext').onclick = function (ev) { ev.stopPropagation(); lbGo(1); };
+    /* 배경(오버레이·빈 영역) 클릭 시 닫기 — 사진·버튼 클릭은 유지 */
+    box.addEventListener('click', function (ev) {
+      var t = ev.target;
+      if (t === box || t.id === 'lbStage') closeLightbox();
+    });
+    /* 터치 좌우 스와이프 */
+    var sw = { x: 0, y: 0, on: false };
+    box.addEventListener('touchstart', function (ev) {
+      if (ev.touches.length !== 1) { sw.on = false; return; }
+      sw.on = true; sw.x = ev.touches[0].clientX; sw.y = ev.touches[0].clientY;
+    }, { passive: true });
+    box.addEventListener('touchend', function (ev) {
+      if (!sw.on) return;
+      sw.on = false;
+      var t = ev.changedTouches && ev.changedTouches[0];
+      if (!t) return;
+      var dx = t.clientX - sw.x, dy = t.clientY - sw.y;
+      if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy) * 1.2) lbGo(dx < 0 ? 1 : -1);
+    }, { passive: true });
+    /* 키보드 ←/→ (ESC는 시트 공통 핸들러가 라이트박스를 먼저 닫음) */
+    document.addEventListener('keydown', function (ev) {
+      if (!lbIsOpen()) return;
+      if (ev.key === 'ArrowLeft') { ev.preventDefault(); lbGo(-1); }
+      else if (ev.key === 'ArrowRight') { ev.preventDefault(); lbGo(1); }
+    });
+  }
+
   /* ─────────── 시트 공통 ─────────── */
   function openSheet(backdropSel, sheetSel) {
     $(backdropSel).hidden = false;
@@ -1967,9 +2078,13 @@
     });
     $('#btnWipe').onclick = wipeAll;
 
-    /* ESC로 시트 닫기 */
+    /* 사진 크게 보기 */
+    bindLightbox();
+
+    /* ESC로 시트 닫기 (라이트박스가 열려 있을 때는 라이트박스만 닫음) */
     document.addEventListener('keydown', function (e) {
       if (e.key !== 'Escape') return;
+      if (lbIsOpen()) return closeLightbox();
       if (!$('#payBackdrop').hidden) return closePay();
       if (!$('#diarySheet').hidden) return closeEditor();
       if (!$('#memoSheet').hidden) return closeMemo();
