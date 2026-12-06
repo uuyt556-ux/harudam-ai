@@ -61,7 +61,7 @@ body {
 @media (prefers-color-scheme: dark) {
   /* 삼성 인터넷·크롬 강제 다크 변환 방지 */
   html, body { background-color: var(--bg) !important; color: var(--ink) !important; }
-  .card, .sheet, .modal, .memo-item, .todo-item, .entry-card { background: #FFFFFF !important; color: var(--ink) !important; }
+  .card, .sheet, .modal, .memo-item, .todo-item, .entry-card:not(.themed) { background: #FFFFFF !important; color: var(--ink) !important; }
 }
 button, input, textarea, select { font: inherit; color: inherit; }
 button { cursor: pointer; border: 0; background: none; }
@@ -776,3 +776,326 @@ html.channel-play #planList,
 html.channel-play .voucher-row,
 html.channel-play #voucherMsg,
 html.channel-play #payBackdrop { display: none !important; }
+
+/* ════════════════════════════════════════════════════════════
+   일기장 테마 20종 · 글씨체 20종 · 다꾸 스티커 꾸미기 (v1.1.0)
+   ════════════════════════════════════════════════════════════ */
+.hd-paper {
+  --pp-bg: #FFFFFF;
+  --pp-bg-img: none;
+  --pp-ink: #2C2545;
+  --pp-ink2: #5B5473;
+  --pp-ink3: #9A93AD;
+  --pp-line: #E6DCF2;
+  --pp-border: #EDE6F2;
+  --pp-chip: #F4EEFF;
+  --pp-chip-ink: #6C4FD8;
+  --pp-shadow: 0 10px 26px -16px rgba(76, 56, 120, .42);
+  position: relative;
+  border-radius: 20px;
+  border: 1px solid var(--pp-border);
+  background-color: var(--pp-bg);
+  background-image: var(--pp-bg-img);
+  color: var(--pp-ink);
+  box-shadow: var(--pp-shadow);
+  overflow: hidden;
+  transition: background-color .22s ease, color .22s ease, border-color .22s ease, box-shadow .22s ease;
+}
+
+/* ── 테마 20종 (변수만 갈아끼움) ───────────────────────── */
+.hd-theme-classic { --pp-bg:#FFFFFF; --pp-bg-img:linear-gradient(180deg,#FFFFFF,#FEFCFA); --pp-border:#EFE7F1; }
+.hd-theme-lined {
+  --pp-bg:#FFFDF7; --pp-ink:#3A374B; --pp-ink2:#57536B; --pp-ink3:#A39CB0; --pp-border:#EEE3CF; --pp-line:#F0D9D5; --pp-chip:#FBF1E2; --pp-chip-ink:#9A6B3D;
+  --pp-bg-img:repeating-linear-gradient(180deg, rgba(255,255,255,0) 0 25px, rgba(140,175,225,.38) 25px 26px),
+    linear-gradient(90deg, rgba(255,255,255,0) 0 30px, rgba(240,160,180,.45) 30px 31px, rgba(255,255,255,0) 31px);
+}
+.hd-theme-grid {
+  --pp-bg:#FCFDFF; --pp-ink:#2E3450; --pp-ink2:#565E7C; --pp-ink3:#9AA2BC; --pp-border:#E1EAF7; --pp-chip:#EDF4FF; --pp-chip-ink:#356FB8;
+  --pp-bg-img:repeating-linear-gradient(0deg, rgba(150,180,225,.24) 0 1px, rgba(255,255,255,0) 1px 20px),
+    repeating-linear-gradient(90deg, rgba(150,180,225,.24) 0 1px, rgba(255,255,255,0) 1px 20px);
+}
+.hd-theme-dot {
+  --pp-bg:#FFFDF8; --pp-ink:#332C48; --pp-ink2:#5E5677; --pp-ink3:#A098B2; --pp-border:#F0E6D8; --pp-chip:#FBF0E4; --pp-chip-ink:#9C6B3E;
+  --pp-bg-img:radial-gradient(circle, rgba(160,130,200,.26) 1.4px, rgba(255,255,255,0) 1.6px);
+  background-size:18px 18px;
+}
+.hd-theme-kraft {
+  --pp-bg:#EADCC3; --pp-ink:#4A3A26; --pp-ink2:#6A563D; --pp-ink3:#95805F; --pp-border:#D6C2A0; --pp-chip:#F6EDDC; --pp-chip-ink:#7A5A2E;
+  --pp-bg-img:radial-gradient(circle at 18% 8%, rgba(255,255,255,.34), rgba(255,255,255,0) 45%),
+    radial-gradient(circle at 84% 92%, rgba(150,110,60,.20), rgba(255,255,255,0) 50%),
+    repeating-linear-gradient(112deg, rgba(120,90,50,.07) 0 2px, rgba(255,255,255,0) 2px 8px);
+}
+.hd-theme-sakura {
+  --pp-bg:#FFF2F7; --pp-ink:#5A2C40; --pp-ink2:#7D4C61; --pp-ink3:#B4879A; --pp-border:#FFD7E6; --pp-chip:#FFE6F0; --pp-chip-ink:#B63F73;
+  --pp-bg-img:radial-gradient(circle, rgba(255,150,192,.30) 2.8px, rgba(255,255,255,0) 3.2px),
+    radial-gradient(circle, rgba(255,190,220,.42) 2.2px, rgba(255,255,255,0) 2.6px),
+    linear-gradient(160deg,#FFF6FA,#FFE6F1);
+  background-size:38px 38px, 38px 38px, auto;
+  background-position:0 0, 19px 21px, 0 0;
+}
+.hd-theme-mint {
+  --pp-bg:#F1FDF8; --pp-ink:#20453A; --pp-ink2:#3F6055; --pp-ink3:#86A79B; --pp-border:#CBEEDF; --pp-chip:#DFF8EE; --pp-chip-ink:#1C7A5C;
+  --pp-bg-img:radial-gradient(circle at 12% 14%, rgba(255,255,255,.85), rgba(255,255,255,0) 42%),
+    radial-gradient(circle at 88% 84%, rgba(255,255,255,.6), rgba(255,255,255,0) 46%),
+    linear-gradient(160deg,#F3FEF9,#D8F7EA 70%,#C8F0E1);
+}
+.hd-theme-lavender {
+  --pp-bg:#F7F2FF; --pp-ink:#3C2E5E; --pp-ink2:#5D4F80; --pp-ink3:#9C90BB; --pp-border:#E4D9FA; --pp-chip:#EFE6FF; --pp-chip-ink:#6A46C8;
+  --pp-bg-img:radial-gradient(ellipse at 18% 18%, rgba(255,255,255,.9), rgba(255,255,255,0) 46%),
+    radial-gradient(ellipse at 82% 32%, rgba(255,255,255,.7), rgba(255,255,255,0) 42%),
+    radial-gradient(ellipse at 40% 92%, rgba(255,255,255,.6), rgba(255,255,255,0) 46%),
+    linear-gradient(160deg,#F8F3FF,#E9DDFF);
+}
+.hd-theme-lemon {
+  --pp-bg:#FFFDEB; --pp-ink:#4C431C; --pp-ink2:#6B6030; --pp-ink3:#A69B6A; --pp-border:#F6E9A8; --pp-chip:#FFF6C8; --pp-chip-ink:#8F7A15;
+  --pp-bg-img:radial-gradient(circle at 84% 12%, rgba(255,255,255,.85), rgba(255,255,255,0) 45%),
+    radial-gradient(circle, rgba(240,210,90,.22) 2px, rgba(255,255,255,0) 2.4px),
+    linear-gradient(150deg,#FFFEF2,#FFF6C9 60%,#FFEFAD);
+  background-size:auto, 30px 30px, auto;
+}
+.hd-theme-peach {
+  --pp-bg:#FFF3EA; --pp-ink:#5A3020; --pp-ink2:#7C4A35; --pp-ink3:#B48A74; --pp-border:#FFD9C4; --pp-chip:#FFE7D8; --pp-chip-ink:#B85A2A;
+  --pp-bg-img:radial-gradient(circle at 78% 16%, rgba(255,236,180,.95), rgba(255,236,180,0) 42%),
+    radial-gradient(circle at 16% 88%, rgba(255,255,255,.65), rgba(255,255,255,0) 46%),
+    linear-gradient(165deg,#FFF6EF,#FFDDC7 65%,#FFC9AE);
+}
+.hd-theme-sky {
+  --pp-bg:#EEF8FF; --pp-ink:#20395A; --pp-ink2:#3F5878; --pp-ink3:#89A1BC; --pp-border:#CFE7FA; --pp-chip:#DFF0FF; --pp-chip-ink:#2F73B8;
+  --pp-bg-img:radial-gradient(ellipse 90px 34px at 22% 22%, rgba(255,255,255,.95), rgba(255,255,255,0) 70%),
+    radial-gradient(ellipse 120px 40px at 78% 62%, rgba(255,255,255,.8), rgba(255,255,255,0) 70%),
+    linear-gradient(180deg,#F2FAFF,#D6EDFF);
+}
+.hd-theme-night {
+  --pp-bg:#17162F; --pp-ink:#F4F0FF; --pp-ink2:#D5CCF2; --pp-ink3:#A79ECE; --pp-border:rgba(255,255,255,.18); --pp-line:rgba(255,255,255,.3); --pp-chip:rgba(255,255,255,.15); --pp-chip-ink:#F0E9FF;
+  --pp-shadow:0 14px 34px -16px rgba(10,8,40,.75);
+  --pp-bg-img:radial-gradient(circle, rgba(255,255,255,.95) 1px, rgba(255,255,255,0) 1.4px),
+    radial-gradient(circle, rgba(255,255,255,.55) 1px, rgba(255,255,255,0) 1.3px),
+    radial-gradient(circle at 76% 18%, rgba(140,120,255,.35), rgba(140,120,255,0) 50%),
+    linear-gradient(165deg,#28234F,#15142B 70%,#0C0B1A);
+  background-size:52px 52px, 37px 37px, auto, auto;
+  background-position:0 0, 26px 31px, 0 0, 0 0;
+}
+.hd-theme-forest {
+  --pp-bg:#EDF8EF; --pp-ink:#1F4531; --pp-ink2:#3E624C; --pp-ink3:#85A792; --pp-border:#C8E7D1; --pp-chip:#DBF2E2; --pp-chip-ink:#256B45;
+  --pp-bg-img:radial-gradient(circle at 14% 12%, rgba(255,255,255,.8), rgba(255,255,255,0) 44%),
+    radial-gradient(circle, rgba(70,140,95,.16) 2.2px, rgba(255,255,255,0) 2.6px),
+    linear-gradient(160deg,#EFFAF2,#CEEBD8 65%,#B7DFC5);
+  background-size:auto, 26px 26px, auto;
+}
+.hd-theme-ocean {
+  --pp-bg:#EBFAFD; --pp-ink:#1B4257; --pp-ink2:#3A6279; --pp-ink3:#84A6B8; --pp-border:#C4E7F1; --pp-chip:#D8F2F9; --pp-chip-ink:#1D7392;
+  --pp-bg-img:repeating-radial-gradient(ellipse 140px 40px at 50% 108%, rgba(255,255,255,.75) 0 3px, rgba(255,255,255,0) 3px 22px),
+    radial-gradient(circle at 84% 10%, rgba(255,255,255,.75), rgba(255,255,255,0) 46%),
+    linear-gradient(180deg,#F0FCFE,#C8EEF6 60%,#AEE3F0);
+}
+.hd-theme-parchment {
+  --pp-bg:#F7EDD6; --pp-ink:#4A3A20; --pp-ink2:#6B5836; --pp-ink3:#9B8660; --pp-border:#E2CFA6; --pp-chip:#F2E4C6; --pp-chip-ink:#7E5F27;
+  --pp-bg-img:radial-gradient(ellipse at 50% 38%, rgba(255,255,255,.75), rgba(255,255,255,0) 52%),
+    radial-gradient(ellipse at 50% 50%, rgba(160,120,60,0) 45%, rgba(150,110,55,.22) 100%),
+    repeating-linear-gradient(96deg, rgba(140,105,55,.05) 0 2px, rgba(255,255,255,0) 2px 9px),
+    linear-gradient(160deg,#FBF3DE,#F0E2C2 60%,#E6D2A9);
+}
+.hd-theme-gingham {
+  --pp-bg:#FFF9FB; --pp-ink:#6B2640; --pp-ink2:#8D4A60; --pp-ink3:#B98A9A; --pp-border:#FFCEDD; --pp-chip:#FFE3EC; --pp-chip-ink:#AB3562;
+  --pp-bg-img:repeating-linear-gradient(0deg, rgba(255,143,177,.34) 0 10px, rgba(255,255,255,0) 10px 22px),
+    repeating-linear-gradient(90deg, rgba(255,143,177,.34) 0 10px, rgba(255,255,255,0) 10px 22px),
+    linear-gradient(180deg,#FFFBFD,#FFF2F7);
+}
+.hd-theme-latte {
+  --pp-bg:#F8EEDF; --pp-ink:#4B3524; --pp-ink2:#6B5140; --pp-ink3:#A08870; --pp-border:#E4CDB2; --pp-chip:#F4E3CE; --pp-chip-ink:#8A5B2E;
+  --pp-bg-img:radial-gradient(circle at 74% 26%, rgba(255,255,255,.8), rgba(255,255,255,0) 38%),
+    radial-gradient(circle at 26% 84%, rgba(255,255,255,.55), rgba(255,255,255,0) 44%),
+    linear-gradient(160deg,#FAF1E4,#EBD4B9 62%,#DBB995);
+}
+.hd-theme-neon {
+  --pp-bg:#0B0A1C; --pp-ink:#E8FCFF; --pp-ink2:#B8E9F5; --pp-ink3:#7FBFCF; --pp-border:rgba(0,240,255,.55); --pp-line:rgba(0,240,255,.42); --pp-chip:rgba(0,240,255,.16); --pp-chip-ink:#8FF6FF;
+  --pp-shadow:0 0 0 1px rgba(0,240,255,.30), 0 12px 32px -12px rgba(0,220,255,.55);
+  --pp-bg-img:repeating-linear-gradient(0deg, rgba(0,240,255,.10) 0 1px, rgba(255,255,255,0) 1px 22px),
+    repeating-linear-gradient(90deg, rgba(255,0,200,.09) 0 1px, rgba(255,255,255,0) 1px 22px),
+    radial-gradient(circle at 82% 12%, rgba(0,230,255,.28), rgba(0,230,255,0) 55%),
+    radial-gradient(circle at 8% 92%, rgba(255,0,210,.24), rgba(255,0,210,0) 55%),
+    linear-gradient(160deg,#120E2A,#080716);
+}
+.hd-theme-aurora {
+  --pp-bg:#14224E; --pp-ink:#F2F7FF; --pp-ink2:#CFE6F0; --pp-ink3:#A9C3D0; --pp-border:rgba(255,255,255,.24); --pp-line:rgba(255,255,255,.34); --pp-chip:rgba(255,255,255,.16); --pp-chip-ink:#E6FFF8;
+  --pp-shadow:0 14px 34px -16px rgba(20,30,80,.7);
+  --pp-bg-img:radial-gradient(ellipse 180px 90px at 18% 12%, rgba(120,255,220,.42), rgba(120,255,220,0) 70%),
+    radial-gradient(ellipse 200px 100px at 82% 24%, rgba(255,140,230,.30), rgba(255,140,230,0) 70%),
+    radial-gradient(ellipse 220px 120px at 50% 96%, rgba(90,160,255,.35), rgba(90,160,255,0) 70%),
+    linear-gradient(135deg,#16224C 0%,#3B2A73 38%,#0E6B65 68%,#14304F 100%);
+}
+.hd-theme-gold {
+  --pp-bg:#12100B; --pp-ink:#F6E7BC; --pp-ink2:#E2CE95; --pp-ink3:#BEA974; --pp-border:#C9A548; --pp-line:rgba(212,175,55,.55); --pp-chip:rgba(212,175,55,.20); --pp-chip-ink:#F3DFA5;
+  --pp-shadow:0 0 0 1px rgba(212,175,55,.35), 0 14px 32px -16px rgba(20,15,0,.8);
+  --pp-bg-img:linear-gradient(135deg, rgba(212,175,55,.20) 0%, rgba(212,175,55,0) 38%, rgba(255,215,120,.14) 62%, rgba(212,175,55,.06) 100%),
+    radial-gradient(circle at 88% 8%, rgba(255,215,140,.25), rgba(255,215,140,0) 45%),
+    linear-gradient(160deg,#1B1710,#0E0C08);
+}
+
+/* ── 테마 고르기 스트립 ─────────────────────────────── */
+.theme-strip, .font-strip {
+  display: flex; gap: 8px; overflow-x: auto; padding: 2px 2px 9px;
+  scrollbar-width: none; -webkit-overflow-scrolling: touch;
+}
+.theme-strip::-webkit-scrollbar, .font-strip::-webkit-scrollbar { display: none; }
+.theme-chip {
+  flex: 0 0 auto; width: 76px; display: flex; flex-direction: column; align-items: center; gap: 5px;
+  padding: 6px 4px 5px; border-radius: 14px; background: #fff;
+  border: 1px solid var(--line); transition: transform .12s, box-shadow .12s;
+}
+.theme-chip:active { transform: scale(.96); }
+.theme-chip .th {
+  width: 100%; height: 50px; border-radius: 9px; position: relative; overflow: hidden;
+  border: 1px solid var(--pp-border);
+  background-color: var(--pp-bg); background-image: var(--pp-bg-img);
+  color: var(--pp-ink);
+  background-size: 18px 18px, 18px 18px, auto;
+}
+.theme-chip .th:after {
+  content: ''; position: absolute; left: 7px; right: 7px; top: 11px; height: 2px; border-radius: 2px;
+  background: currentColor; opacity: .22;
+  box-shadow: 0 7px 0 currentColor, 0 14px 0 currentColor, 0 21px 0 currentColor;
+}
+.theme-chip .th .em { position: absolute; right: 5px; bottom: 3px; font-size: 11px; opacity: .9; }
+.theme-chip b { font-size: 9.6px; font-weight: 800; color: var(--ink2); white-space: nowrap; letter-spacing: -0.03em; }
+.theme-chip.on { border-color: #B9A2F2; box-shadow: 0 0 0 2px #E3D7FF, var(--shadow-sm); background: #FAF6FF; }
+.theme-chip.on b { color: var(--lav-d); }
+
+.font-chip {
+  flex: 0 0 auto; min-width: 104px; padding: 8px 12px 7px; border-radius: 13px;
+  background: #fff; border: 1px solid var(--line); text-align: left;
+  transition: transform .12s, box-shadow .12s;
+}
+.font-chip:active { transform: scale(.97); }
+.font-chip b { display: block; font-size: 16px; line-height: 1.3; color: var(--ink); font-weight: 400; white-space: nowrap; }
+.font-chip span { font-size: 9.5px; color: var(--ink3); font-weight: 700; }
+.font-chip.on { border-color: #C7B4F5; background: linear-gradient(120deg,#F8F3FF,#FFF3EC); box-shadow: var(--shadow-sm); }
+
+/* ── 작성 모달 안 일기장 종이 ─────────────────────────── */
+.diary-paper { padding: 13px 14px 12px; margin: 2px 0 4px; }
+.diary-paper .paper-top {
+  display: flex; align-items: center; justify-content: space-between;
+  margin-bottom: 2px; min-height: 24px;
+}
+.diary-paper .paper-top .pdate {
+  font-size: 11px; font-weight: 800; letter-spacing: 0.02em;
+  background: var(--pp-chip); color: var(--pp-chip-ink);
+  padding: 3px 9px; border-radius: 8px;
+}
+.diary-paper .paper-top .paper-mood { font-size: 19px; line-height: 1; }
+.diary-paper .diary-title-input {
+  color: var(--pp-ink); border-bottom: 1.5px dashed var(--pp-line);
+  background: transparent; font-size: 17.5px;
+}
+.diary-paper .diary-title-input:focus { border-color: var(--pp-chip-ink); }
+.diary-paper .diary-title-input::placeholder { color: var(--pp-ink3); opacity: .8; }
+.diary-paper .diary-body-input { color: var(--pp-ink2); min-height: 132px; }
+.diary-paper .diary-body-input::placeholder { color: var(--pp-ink3); opacity: .85; }
+
+.hd-paper .paper-foot {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-top: 4px; font-size: 9px; font-weight: 700; letter-spacing: .04em;
+  color: var(--pp-ink3); opacity: .85;
+}
+
+/* ── 다꾸 스티커 레이어 ───────────────────────────────── */
+.deco-layer { position: absolute; inset: 0; pointer-events: none; z-index: 3; }
+.deco-item {
+  position: absolute; display: block; pointer-events: auto;
+  touch-action: none; -webkit-user-select: none; user-select: none;
+  cursor: grab; filter: drop-shadow(0 2px 3px rgba(40,20,70,.20));
+  transition: filter .15s ease;
+}
+.deco-item svg { width: 100%; height: 100%; display: block; pointer-events: none; }
+.deco-item:active { cursor: grabbing; }
+.deco-item.on { z-index: 6; filter: drop-shadow(0 0 6px rgba(139,114,232,.95)) drop-shadow(0 2px 3px rgba(40,20,70,.25)); }
+.deco-item.on:after {
+  content: ''; position: absolute; inset: -6px; border-radius: 11px;
+  border: 1.5px dashed rgba(139,114,232,.95);
+}
+.deco-item.ro { pointer-events: none; cursor: default; }
+.deco-hint { margin: 0 0 9px; font-size: 11.5px; color: var(--ink3); line-height: 1.5; }
+.deco-toolbar {
+  display: flex; align-items: center; gap: 5px; margin-top: 8px;
+  padding: 7px 9px; border-radius: 14px;
+  background: linear-gradient(120deg,#F6F1FF,#FFF4EE); border: 1px solid #E6DAF9;
+  box-shadow: var(--shadow-sm);
+}
+.deco-toolbar b { font-size: 11px; color: var(--lav-d); margin-right: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.deco-toolbar button {
+  width: 33px; height: 33px; flex: 0 0 auto; border-radius: 10px; font-size: 15px;
+  background: #fff; border: 1px solid var(--line); color: var(--ink2);
+  display: grid; place-items: center; line-height: 1;
+}
+.deco-toolbar button:active { transform: scale(.94); }
+.deco-toolbar button.del { color: #C5487E; }
+.deco-toolbar button.ok { color: var(--sage, #2E9C7C); border-color: #CDEEDF; }
+
+.picked { cursor: pointer; }
+.picked.on { border-color: #B9A2F2; box-shadow: 0 0 0 2px #E3D7FF, var(--shadow-sm); }
+.picked-x {
+  position: absolute; top: -5px; right: -5px; width: 17px; height: 17px; border-radius: 50%;
+  background: #fff; border: 1px solid #EED9E6; color: #C5487E;
+  font-size: 9.5px; display: grid; place-items: center; line-height: 1;
+}
+
+/* ── 저장된 일기 카드 (테마·폰트·스티커 그대로) ───────── */
+.entry-card.themed { background: transparent; border: 0; box-shadow: none; padding: 0; }
+.entry-paper { position: relative; padding: 15px 16px 12px; min-height: 138px; }
+.entry-paper .entry-top { margin-bottom: 4px; }
+.entry-paper .entry-date { background: var(--pp-chip); color: var(--pp-chip-ink); font-size: 11px; }
+.entry-paper .entry-mood { font-size: 16px; }
+.entry-paper .entry-top .fine { color: var(--pp-ink3); }
+.entry-paper .entry-title { color: var(--pp-ink); font-size: 16.5px; margin: 5px 0 6px; position: relative; z-index: 4; }
+.entry-paper .entry-body { color: var(--pp-ink2); position: relative; z-index: 4; }
+
+.deco-block { margin-bottom: 10px; }
+.deco-block .block-head { margin-bottom: 8px; }
+
+/* 종이 위 입력칸은 종이 결을 그대로 보이게 (기본 input 박스 무력화) */
+.diary-paper input.diary-title-input,
+.diary-paper textarea.diary-body-input {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  min-height: 0;
+  width: 100%;
+}
+.diary-paper input.diary-title-input {
+  border-bottom: 1.5px dashed var(--pp-line);
+  padding: 9px 2px 8px;
+  font-size: 17.5px;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+}
+.diary-paper textarea.diary-body-input {
+  padding: 9px 2px;
+  min-height: 132px;
+  resize: none;
+  font-size: 14.5px;
+  line-height: 1.75;
+}
+.diary-paper input.diary-title-input:focus,
+.diary-paper textarea.diary-body-input:focus {
+  background: transparent;
+  border-color: var(--pp-line);
+  border-bottom-color: var(--pp-chip-ink);
+}
+
+/* 테마별 디테일 다듬기 */
+.diary-paper { margin: 10px 0 4px; }
+.hd-theme-lined input.diary-title-input,
+.hd-theme-lined textarea.diary-body-input { padding-left: 20px; }
+.hd-theme-lined textarea.diary-body-input { line-height: 25px; padding-top: 1px; }
+.entry-paper .entry-date { font-size: 11.5px; padding: 4px 10px; }
+.hd-paper.apply { animation: paperFlash .45s ease; }
+@keyframes paperFlash {
+  0% { transform: scale(.994); }
+  55% { transform: scale(1.004); }
+  100% { transform: none; }
+}
+.theme-chip .th .em { pointer-events: none; }
+
+/* 카드 안 날짜·꾸밈 라벨은 스티커보다 위에 */
+.entry-paper .entry-top, .entry-paper .paper-foot { position: relative; z-index: 5; }

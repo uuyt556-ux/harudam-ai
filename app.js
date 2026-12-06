@@ -6,9 +6,10 @@
 (function () {
   'use strict';
 
-  var APP = { name: '하루담', en: 'HaruDam', version: '1.0.6', contact: 'uuyt556@gmail.com' };
+  var APP = { name: '하루담', en: 'HaruDam', version: '1.1.0', contact: 'uuyt556@gmail.com' };
   var ST = window.HDStickers;
   var ENG = window.HDEngine;
+  var TH = window.HDTheme;
 
   /* ─────────── 구글 플레이(TWA) 빌드 여부 ───────────
      플레이 정책상 앱 안에서 계좌이체 같은 외부 결제를 팔 수 없습니다.
@@ -160,6 +161,7 @@
     selectedDate: todayStr(),
     diarySeg: 'calendar',
     editing: null,
+    decoSel: null,
     editTab: 'summary',
     payPlan: 'monthly'
   };
@@ -1017,13 +1019,19 @@
       if (audio) mediaCache[e.audioId] = audio;
     }
     var stickers = (e.stickers || []).map(function (id) { return ST.MAP[id]; }).filter(Boolean);
-    return '<article class="entry-card" data-entry="' + e.id + '">' +
+    var theme = TH.theme(e.theme);
+    var fnt = TH.font(e.font);
+    var deco = TH.decoFrom(e.stickers, e.deco).filter(function (d) { return !!ST.MAP[d.id]; });
+    return '<article class="entry-card themed" data-entry="' + e.id + '">' +
+      '<div class="entry-paper hd-paper hd-theme-' + theme.id + '" style="font-family:' + esc(fnt.family) + '">' +
       '<div class="entry-top"><span class="entry-date">' + (d.getMonth() + 1) + '월 ' + d.getDate() + '일 · ' + wd + '</span>' +
       (e.mood ? '<span class="entry-mood">' + esc(e.mood) + '</span>' : '') +
       '<span class="fine" style="margin:0 0 0 auto">' + (e.updatedAt ? fmtDate(e.updatedAt) : '') + '</span></div>' +
       (e.title ? '<h3 class="entry-title">' + esc(e.title) + '</h3>' : '') +
       (e.body ? '<p class="entry-body">' + esc(e.body) + '</p>' : '') +
-      (stickers.length ? '<div class="entry-stickers">' + stickers.map(function (s) { return ST.chip(s, 40); }).join('') + '</div>' : '') +
+      '<div class="deco-layer">' + TH.decoHTML(deco, 46, ST) + '</div>' +
+      '<div class="paper-foot"><span>' + theme.icon + ' ' + esc(theme.name) + '</span><span>' + esc(fnt.name) + '</span></div>' +
+      '</div>' +
       (photos.length ? '<div class="entry-photos">' + photos.slice(0, 6).map(function (p) {
         return '<img src="' + p.data + '" alt="일기 사진" loading="lazy">';
       }).join('') + (photos.length > 6 ? '<div class="photo-thumb" style="display:grid;place-items:center;font-size:12px;color:#8C86A0">+' + (photos.length - 6) + '</div>' : '') + '</div>' : '') +
@@ -1060,7 +1068,10 @@
       mood: e ? (e.mood || '') : '',
       title: e ? (e.title || '') : '',
       body: e ? (e.body || '') : '',
+      theme: e ? (TH.MAP[e.theme] ? e.theme : TH.DEFAULT_THEME) : TH.DEFAULT_THEME,
+      font: e ? (TH.FMAP[e.font] ? e.font : TH.DEFAULT_FONT) : TH.DEFAULT_FONT,
       stickers: e ? (e.stickers || []).slice() : [],
+      deco: TH.decoFrom(e ? e.stickers : [], e ? e.deco : null).filter(function (d) { return !!ST.MAP[d.id]; }),
       photos: [],
       audio: null,
       createdAt: e ? e.createdAt : nowISO()
@@ -1076,6 +1087,7 @@
       if (a) { mediaCache[a.id] = a; ed.audio = { id: a.id, data: a.data, mime: a.mime, duration: a.duration || 0 }; }
     }
     state.editing = ed;
+    state.decoSel = null;
     $('#sheetTitle').textContent = e ? '일기 수정' : '오늘의 일기';
     $('#dDate').value = ed.date;
     $('#dTitle').value = ed.title;
@@ -1083,7 +1095,10 @@
     $$('#moodRow .mood').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-mood') === ed.mood); });
     renderEditorPhotos();
     renderEditorAudio();
-    renderPicked();
+    buildThemePicker();
+    buildFontPicker();
+    applyPaper();
+    renderDeco();
     buildStickerPicker();
     openSheet('#sheetBackdrop', '#diarySheet');
   }
@@ -1117,34 +1132,259 @@
     }
   }
 
+  /* ── 일기장 테마 20종 ── */
+  function buildThemePicker() {
+    var box = $('#themeStrip'); if (!box) return;
+    var ed = state.editing; if (!ed) return;
+    box.innerHTML = TH.THEMES.map(function (t) {
+      return '<button type="button" class="theme-chip' + (t.id === ed.theme ? ' on' : '') + '" data-theme="' + t.id + '" role="option" aria-selected="' + (t.id === ed.theme) + '" title="' + esc(t.desc) + '">' +
+        '<span class="th hd-theme-' + t.id + '"><span class="em">' + t.icon + '</span></span>' +
+        '<b>' + esc(t.name) + '</b></button>';
+    }).join('');
+    $$('#themeStrip [data-theme]').forEach(function (b) {
+      b.onclick = function () {
+        if (!state.editing) return;
+        state.editing.theme = b.getAttribute('data-theme');
+        $$('#themeStrip [data-theme]').forEach(function (x) {
+          var on = x === b;
+          x.classList.toggle('on', on);
+          x.setAttribute('aria-selected', on ? 'true' : 'false');
+        });
+        applyPaper(true);
+        if (navigator.vibrate) { try { navigator.vibrate(8); } catch (e) {} }
+      };
+    });
+    var onChip = $('#themeStrip .theme-chip.on');
+    if (onChip && onChip.scrollIntoView) { try { onChip.scrollIntoView({ inline: 'center', block: 'nearest' }); } catch (e) {} }
+  }
+
+  /* ── 글씨체 20종 ── */
+  function buildFontPicker() {
+    var box = $('#fontStrip'); if (!box) return;
+    var ed = state.editing; if (!ed) return;
+    box.innerHTML = TH.FONTS.map(function (f) {
+      return '<button type="button" class="font-chip' + (f.id === ed.font ? ' on' : '') + '" data-font="' + f.id + '" role="option" aria-selected="' + (f.id === ed.font) + '">' +
+        '<b style="font-family:' + esc(f.family) + '">' + esc(f.name) + '</b><span>' + esc(f.mood) + '</span></button>';
+    }).join('');
+    $$('#fontStrip [data-font]').forEach(function (b) {
+      b.onclick = function () {
+        if (!state.editing) return;
+        state.editing.font = b.getAttribute('data-font');
+        $$('#fontStrip [data-font]').forEach(function (x) {
+          var on = x === b;
+          x.classList.toggle('on', on);
+          x.setAttribute('aria-selected', on ? 'true' : 'false');
+        });
+        applyPaper(true);
+        if (navigator.vibrate) { try { navigator.vibrate(8); } catch (e) {} }
+      };
+    });
+    var onFont = $('#fontStrip .font-chip.on');
+    if (onFont && onFont.scrollIntoView) { try { onFont.scrollIntoView({ inline: 'center', block: 'nearest' }); } catch (e) {} }
+  }
+
+  /* 테마·글씨체를 일기장 종이에 바로 적용 */
+  function applyPaper(flash) {
+    var ed = state.editing; if (!ed) return;
+    var paper = $('#diaryPaper'); if (!paper) return;
+    var t = TH.theme(ed.theme), f = TH.font(ed.font);
+    TH.THEMES.forEach(function (x) { paper.classList.remove('hd-theme-' + x.id); });
+    paper.classList.add('hd-theme-' + t.id);
+    paper.style.fontFamily = f.family;
+    $('#themeName').textContent = t.name;
+    $('#fontName').textContent = f.name;
+    $('#paperThemeTag').textContent = t.icon + ' ' + t.name;
+    updatePaperHead();
+    if (flash) {
+      paper.classList.remove('apply');
+      void paper.offsetWidth;
+      paper.classList.add('apply');
+    }
+  }
+
+  function updatePaperHead() {
+    var ed = state.editing; if (!ed) return;
+    var d = ENG.parseYmd($('#dDate').value || ed.date) || new Date();
+    var wd = ENG.WD_NAME[d.getDay()] || '';
+    var pd = $('#paperDate');
+    if (pd) pd.textContent = d.getFullYear() + '. ' + pad2(d.getMonth() + 1) + '. ' + pad2(d.getDate()) + '. (' + wd + ')';
+    var pm = $('#paperMood');
+    if (pm) pm.textContent = ed.mood || '';
+  }
+
+  /* ── 다꾸 스티커: 일기장 위에 붙이고 끌어 옮기기 ── */
+  var drag = null;
+
+  function ensureDeco(ed) {
+    if (!ed) return [];
+    if (!Array.isArray(ed.deco)) ed.deco = TH.decoFrom(ed.stickers, null);
+    ed.deco = ed.deco.filter(function (d) { return d && !!ST.MAP[d.id]; });
+    return ed.deco;
+  }
+
+  function renderDeco() {
+    var ed = state.editing; if (!ed) return;
+    var deco = ensureDeco(ed);
+    var layer = $('#decoLayer'); if (!layer) return;
+    if (state.decoSel != null && !deco[state.decoSel]) state.decoSel = null;
+    layer.innerHTML = deco.map(function (d, i) {
+      var s = ST.MAP[d.id]; if (!s) return '';
+      var size = Math.round(46 * d.s);
+      return '<div class="deco-item' + (state.decoSel === i ? ' on' : '') + '" data-deco="' + i + '"' +
+        ' style="left:' + d.x + '%;top:' + d.y + '%;transform:translate(-50%,-50%) rotate(' + d.r + 'deg);width:' + size + 'px;height:' + size + 'px"' +
+        ' role="button" tabindex="0" aria-label="' + esc(s.label) + ' 스티커">' + ST.svg(s, size) + '</div>';
+    }).join('');
+    $$('#decoLayer [data-deco]').forEach(function (el) {
+      el.addEventListener('pointerdown', onDecoDown);
+      el.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); selectDeco(Number(el.getAttribute('data-deco'))); }
+      });
+    });
+    renderPicked();
+    updateDecoToolbar();
+  }
+
+  function selectDeco(i) {
+    state.decoSel = i;
+    $$('#decoLayer .deco-item').forEach(function (el) {
+      el.classList.toggle('on', Number(el.getAttribute('data-deco')) === i);
+    });
+    $$('#pickedStickers .picked').forEach(function (el) {
+      el.classList.toggle('on', Number(el.getAttribute('data-pick')) === i);
+    });
+    updateDecoToolbar();
+  }
+
+  function onDecoDown(ev) {
+    var ed = state.editing; if (!ed) return;
+    var el = ev.currentTarget;
+    var i = Number(el.getAttribute('data-deco'));
+    var d = ed.deco[i]; if (!d) return;
+    selectDeco(i);
+    var rect = $('#diaryPaper').getBoundingClientRect();
+    drag = {
+      i: i, el: el, rect: rect,
+      sx: ev.clientX, sy: ev.clientY,
+      ox: d.x, oy: d.y, pid: ev.pointerId
+    };
+    el.classList.add('dragging');
+    try { el.setPointerCapture(ev.pointerId); } catch (e) {}
+    el.addEventListener('pointermove', onDecoMove);
+    el.addEventListener('pointerup', onDecoUp);
+    el.addEventListener('pointercancel', onDecoUp);
+    ev.preventDefault();
+  }
+
+  function onDecoMove(ev) {
+    if (!drag) return;
+    var ed = state.editing; if (!ed) return;
+    var d = ed.deco[drag.i]; if (!d) return;
+    var nx = drag.ox + (ev.clientX - drag.sx) / Math.max(1, drag.rect.width) * 100;
+    var ny = drag.oy + (ev.clientY - drag.sy) / Math.max(1, drag.rect.height) * 100;
+    d.x = Math.round(TH.clamp(nx, 3, 97) * 10) / 10;
+    d.y = Math.round(TH.clamp(ny, 4, 96) * 10) / 10;
+    drag.el.style.left = d.x + '%';
+    drag.el.style.top = d.y + '%';
+  }
+
+  function onDecoUp(ev) {
+    if (!drag) return;
+    var el = drag.el;
+    el.classList.remove('dragging');
+    el.removeEventListener('pointermove', onDecoMove);
+    el.removeEventListener('pointerup', onDecoUp);
+    el.removeEventListener('pointercancel', onDecoUp);
+    try { el.releasePointerCapture(drag.pid); } catch (e) {}
+    drag = null;
+  }
+
+  function updateDecoToolbar() {
+    var ed = state.editing; var tb = $('#decoToolbar');
+    if (!tb) return;
+    var d = ed && state.decoSel != null ? ed.deco[state.decoSel] : null;
+    if (!d) { tb.hidden = true; tb.innerHTML = ''; return; }
+    var s = ST.MAP[d.id];
+    tb.hidden = false;
+    tb.innerHTML = '<b>✨ ' + esc(s ? s.label : '스티커') + '</b>' +
+      '<button type="button" data-dact="minus" aria-label="작게">－</button>' +
+      '<button type="button" data-dact="plus" aria-label="크게">＋</button>' +
+      '<button type="button" data-dact="rotl" aria-label="왼쪽으로 회전">⟲</button>' +
+      '<button type="button" data-dact="rotr" aria-label="오른쪽으로 회전">⟳</button>' +
+      '<button type="button" class="del" data-dact="del" aria-label="스티커 삭제">🗑</button>' +
+      '<button type="button" class="ok" data-dact="done" aria-label="선택 해제">✔</button>';
+    $$('#decoToolbar [data-dact]').forEach(function (b) {
+      b.onclick = function () { decoAction(b.getAttribute('data-dact')); };
+    });
+  }
+
+  function decoAction(act) {
+    var ed = state.editing; if (!ed || state.decoSel == null) return;
+    var d = ed.deco[state.decoSel]; if (!d) return;
+    if (act === 'plus') d.s = Math.round(Math.min(2.6, d.s + 0.15) * 100) / 100;
+    else if (act === 'minus') d.s = Math.round(Math.max(0.55, d.s - 0.15) * 100) / 100;
+    else if (act === 'rotl') d.r = Math.round((d.r - 15) * 10) / 10;
+    else if (act === 'rotr') d.r = Math.round((d.r + 15) * 10) / 10;
+    else if (act === 'del') ed.deco.splice(state.decoSel, 1), state.decoSel = null;
+    else if (act === 'done') state.decoSel = null;
+    renderDeco();
+  }
+
+  function addStickerToPaper(id) {
+    var ed = state.editing; if (!ed) return;
+    var deco = ensureDeco(ed);
+    if (deco.length >= 14) { toast('스티커는 14개까지 붙일 수 있어요.'); return; }
+    var p = TH.SPOTS[deco.length % TH.SPOTS.length];
+    var round = Math.floor(deco.length / TH.SPOTS.length);
+    deco.push({
+      id: id,
+      x: TH.clamp(p[0] + round * 6, 4, 96),
+      y: TH.clamp(p[1] + round * 4, 4, 96),
+      s: 1,
+      r: p[2]
+    });
+    state.decoSel = deco.length - 1;
+    renderDeco();
+    renderStickerGrid(($('#stickerTabs .on') || {}).getAttribute ? $('#stickerTabs .on').getAttribute('data-stab') : 'mood');
+    var paper = $('#diaryPaper');
+    var pr = paper ? paper.getBoundingClientRect() : null;
+    var seen = pr && pr.bottom > 90 && pr.top < (window.innerHeight - 90);
+    if (paper && !seen && paper.scrollIntoView) {
+      try { paper.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) { paper.scrollIntoView(); }
+    }
+    if (navigator.vibrate) { try { navigator.vibrate(10); } catch (e) {} }
+    toast('일기장에 붙였어요! 끌어서 옮겨 보세요 ✨');
+  }
+
   function renderPicked() {
     var ed = state.editing; if (!ed) return;
-    $('#stickerCount').textContent = ed.stickers.length + '개';
-    if (!ed.stickers.length) {
-      $('#pickedStickers').innerHTML = '<span class="fine" style="margin:0">아래에서 스티커를 눌러 붙여 보세요 ✨</span>';
+    var deco = ensureDeco(ed);
+    $('#stickerCount').textContent = deco.length + '개';
+    if (!deco.length) {
+      $('#pickedStickers').innerHTML = '<span class="fine" style="margin:0">아래에서 스티커를 눌러 꾸며 보세요 ✨</span>';
       return;
     }
-    $('#pickedStickers').innerHTML = ed.stickers.map(function (id, i) {
-      var s = ST.MAP[id]; if (!s) return '';
-      return '<div class="picked">' + ST.svg(s, 38) + '<span class="stk-label">' + s.label + '</span>' +
-        '<div class="picked-tools"><button type="button" data-mv="' + i + '" data-dir="-1">‹</button>' +
-        '<button type="button" data-mv="' + i + '" data-dir="1">›</button>' +
-        '<button type="button" class="rm" data-rmstk="' + i + '">✕</button></div></div>';
+    $('#pickedStickers').innerHTML = deco.map(function (d, i) {
+      var s = ST.MAP[d.id]; if (!s) return '';
+      return '<div class="picked' + (state.decoSel === i ? ' on' : '') + '" data-pick="' + i + '">' + ST.svg(s, 34) +
+        '<span class="stk-label">' + esc(s.label) + '</span>' +
+        '<span class="picked-x" data-rmstk="' + i + '" role="button" aria-label="스티커 삭제">✕</span></div>';
     }).join('');
-    $$('#pickedStickers [data-mv]').forEach(function (b) {
-      b.onclick = function () {
-        var i = Number(b.getAttribute('data-mv'));
-        var dir = Number(b.getAttribute('data-dir'));
-        var j = i + dir;
-        if (j < 0 || j >= ed.stickers.length) return;
-        var tmp = ed.stickers[i]; ed.stickers[i] = ed.stickers[j]; ed.stickers[j] = tmp;
-        renderPicked();
+    $$('#pickedStickers [data-pick]').forEach(function (el) {
+      el.onclick = function () {
+        var i = Number(el.getAttribute('data-pick'));
+        selectDeco(i);
+        var paper = $('#diaryPaper');
+        if (paper && paper.scrollIntoView) { try { paper.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch (e) {} }
       };
     });
     $$('#pickedStickers [data-rmstk]').forEach(function (b) {
-      b.onclick = function () {
-        ed.stickers.splice(Number(b.getAttribute('data-rmstk')), 1);
-        renderPicked();
+      b.onclick = function (ev) {
+        ev.stopPropagation();
+        var i = Number(b.getAttribute('data-rmstk'));
+        ed.deco.splice(i, 1);
+        if (state.decoSel === i) state.decoSel = null;
+        else if (state.decoSel != null && state.decoSel > i) state.decoSel -= 1;
+        renderDeco();
       };
     });
   }
@@ -1170,17 +1410,15 @@
   function renderStickerGrid(cat) {
     var ed = state.editing; if (!ed) return;
     var list = ST.byCat(cat);
+    var deco = ensureDeco(ed);
+    var used = deco.map(function (d) { return d.id; });
     $('#stickerGrid').innerHTML = list.map(function (s) {
-      return '<button type="button" class="sticker-cell' + (ed.stickers.indexOf(s.id) >= 0 ? ' on' : '') + '" data-stk="' + s.id + '">' +
+      return '<button type="button" class="sticker-cell' + (used.indexOf(s.id) >= 0 ? ' on' : '') + '" data-stk="' + s.id + '">' +
         ST.svg(s, 42) + '<span class="stk-label">' + s.label + '</span></button>';
     }).join('');
     $$('#stickerGrid [data-stk]').forEach(function (b) {
       b.onclick = function () {
-        var id = b.getAttribute('data-stk');
-        if (ed.stickers.length >= 14) { toast('스티커는 14개까지 붙일 수 있어요.'); return; }
-        ed.stickers.push(id);
-        b.classList.add('on');
-        renderPicked();
+        addStickerToPaper(b.getAttribute('data-stk'));
       };
     });
   }
@@ -1189,7 +1427,10 @@
     var ed = state.editing; if (!ed) return;
     var body = $('#dBody').value.trim();
     var title = $('#dTitle').value.trim();
-    if (!body && !title && !ed.photos.length && !ed.audio && !ed.stickers.length) {
+    var deco = ensureDeco(ed).map(function (d) {
+      return { id: d.id, x: Math.round(d.x * 10) / 10, y: Math.round(d.y * 10) / 10, s: Math.round(d.s * 100) / 100, r: Math.round(d.r * 10) / 10 };
+    });
+    if (!body && !title && !ed.photos.length && !ed.audio && !deco.length) {
       toast('일기 내용이나 사진·스티커를 하나만 넣어 주세요.', true); return;
     }
     ed.date = $('#dDate').value || ed.date;
@@ -1222,7 +1463,10 @@
         mood: ed.mood || '',
         title: ed.title,
         body: ed.body,
-        stickers: ed.stickers.slice(),
+        theme: TH.MAP[ed.theme] ? ed.theme : TH.DEFAULT_THEME,
+        font: TH.FMAP[ed.font] ? ed.font : TH.DEFAULT_FONT,
+        stickers: deco.map(function (d) { return d.id; }),
+        deco: deco,
         photoIds: photoIds,
         audioId: audioId,
         createdAt: ed.createdAt || nowISO(),
@@ -1257,6 +1501,7 @@
     stopDiaryRecordingIfAny();
     closeSheet('#sheetBackdrop', '#diarySheet');
     state.editing = null;
+    state.decoSel = null;
   }
   function stopDiaryRecordingIfAny() {
     if (rec.active && rec.kind === 'diary') stopRecording();
@@ -1605,13 +1850,17 @@
     $('#sheetClose').onclick = closeEditor;
     $('#sheetBackdrop').onclick = closeEditor;
     $('#sheetSave').onclick = saveEntry;
-    $('#dDate').addEventListener('change', function () { if (state.editing) state.editing.date = $('#dDate').value; });
+    $('#dDate').addEventListener('change', function () {
+      if (state.editing) state.editing.date = $('#dDate').value;
+      updatePaperHead();
+    });
     $$('#moodRow .mood').forEach(function (b) {
       b.onclick = function () {
         var m = b.getAttribute('data-mood');
         if (!state.editing) return;
         state.editing.mood = state.editing.mood === m ? '' : m;
         $$('#moodRow .mood').forEach(function (x) { x.classList.toggle('on', x.getAttribute('data-mood') === state.editing.mood); });
+        updatePaperHead();
       };
     });
     $('#btnAddPhoto').onclick = function () { $('#photoInput').click(); };

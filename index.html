@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light only">
 <meta name="theme-color" content="#FBF5EF">
-<meta name="description" content="말하면 정리되는 AI 음성 메모, 할 일, 그리고 스티커·사진·목소리로 채우는 다이어리 — 하루담">
+<meta name="description" content="말하면 정리되는 AI 음성 메모, 할 일, 그리고 일기장 테마 20종·글씨체 20종·스티커로 꾸미는 다이어리 — 하루담">
 <title>하루담 — AI 음성 메모 · 할 일 · 다이어리</title>
 <link rel="manifest" href="manifest.json">
 <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
@@ -16,7 +16,13 @@
 <meta name="apple-mobile-web-app-title" content="하루담">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="mobile-web-app-capable" content="yes">
-<link rel="stylesheet" href="styles.css?v=1.0.6">
+<link rel="stylesheet" href="styles.css?v=1.1.0">
+<!-- 글씨체 20종(한국어 Google Fonts) — 화면 그리기를 막지 않도록 미리 받아 두고 적용 -->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" id="hdFontCss"
+  href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;700&family=Noto+Serif+KR:wght@400;700&family=Nanum+Pen+Script&family=Nanum+Brush+Script&family=Nanum+Myeongjo:wght@400;700&family=Nanum+Gothic:wght@400;700&family=Jua&family=Do+Hyeon&family=Black+Han+Sans&family=Single+Day&family=Gamja+Flower&family=Cute+Font&family=Poor+Story&family=Song+Myung&family=Stylish&family=Sunflower:wght@300;500&family=Yeon+Sung&family=East+Sea+Dokdo&family=Hi+Melody&family=Gowun+Batang:wght@400;700&display=swap"
+  media="print" onload="this.media='all'">
 </head>
 <body>
 <div id="stkDefs" aria-hidden="true"></div>
@@ -247,7 +253,7 @@
       </div>
 
       <div class="card about-card">
-        <div class="about-brand"><img src="icon-192.png" alt=""><div><b>하루담</b><span>HaruDam · v<span id="appVersion">1.0.0</span></span></div></div>
+        <div class="about-brand"><img src="icon-192.png" alt=""><div><b>하루담</b><span>HaruDam · v<span id="appVersion">1.1.0</span></span></div></div>
         <p class="fine">말로 남기고, 예쁘게 꾸미는 나만의 하루 기록.</p>
         <div class="about-links">
           <a href="privacy.html">개인정보처리방침</a>
@@ -307,8 +313,25 @@
         </div>
       </div>
     </div>
-    <input id="dTitle" class="diary-title-input" type="text" placeholder="오늘의 제목" maxlength="40">
-    <textarea id="dBody" class="diary-body-input" rows="6" placeholder="오늘은 어떤 하루였나요?"></textarea>
+    <div class="deco-block">
+      <div class="block-head"><b>📔 일기장 테마</b><span class="fine" id="themeName">순백 클래식</span></div>
+      <div class="theme-strip" id="themeStrip" role="listbox" aria-label="일기장 테마 20종"></div>
+    </div>
+
+    <div class="deco-block">
+      <div class="block-head"><b>✍️ 글씨체</b><span class="fine" id="fontName">노토 산스</span></div>
+      <div class="font-strip" id="fontStrip" role="listbox" aria-label="글씨체 20종"></div>
+    </div>
+
+    <div class="diary-paper hd-paper" id="diaryPaper">
+      <div class="paper-top"><span class="pdate" id="paperDate"></span><span class="paper-mood" id="paperMood"></span></div>
+      <input id="dTitle" class="diary-title-input" type="text" placeholder="오늘의 제목" maxlength="40">
+      <textarea id="dBody" class="diary-body-input" rows="6" placeholder="오늘은 어떤 하루였나요?"></textarea>
+      <div class="deco-layer" id="decoLayer"></div>
+      <div class="paper-foot"><span>HaruDam ✦ 오늘의 일기</span><span id="paperThemeTag">순백 클래식</span></div>
+    </div>
+
+    <div class="deco-toolbar" id="decoToolbar" hidden></div>
 
     <div class="media-block">
       <div class="block-head"><b>📷 사진</b><span class="fine">1280px로 자동 압축돼요</span></div>
@@ -327,7 +350,8 @@
     </div>
 
     <div class="media-block sticker-block">
-      <div class="block-head"><b>✨ 스티커</b><span class="fine" id="stickerCount">0개</span></div>
+      <div class="block-head"><b>✨ 다꾸 스티커 꾸미기</b><span class="fine" id="stickerCount">0개</span></div>
+      <p class="deco-hint">스티커를 누르면 위 일기장에 붙어요. 붙인 스티커는 손가락으로 끌어 옮기고, 눌러서 크기·회전을 바꿀 수 있어요.</p>
       <div class="picked-stickers" id="pickedStickers"></div>
       <div class="sticker-tabs" id="stickerTabs"></div>
       <div class="sticker-grid" id="stickerGrid"></div>
@@ -370,9 +394,10 @@
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-<script src="stickers.js?v=1.0.6"></script>
-<script src="engine.js?v=1.0.6"></script>
-<script src="ai.js?v=1.0.6"></script>
-<script src="app.js?v=1.0.6"></script>
+<script src="stickers.js?v=1.1.0"></script>
+<script src="themes.js?v=1.1.0"></script>
+<script src="engine.js?v=1.1.0"></script>
+<script src="ai.js?v=1.1.0"></script>
+<script src="app.js?v=1.1.0"></script>
 </body>
 </html>
