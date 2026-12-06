@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  var APP = { name: '하루담', en: 'HaruDam', version: '1.1.2', contact: 'uuyt556@gmail.com' };
+  var APP = { name: '하루담', en: 'HaruDam', version: '1.1.3', contact: 'uuyt556@gmail.com' };
   var ST = window.HDStickers;
   var ENG = window.HDEngine;
   var TH = window.HDTheme;
@@ -1561,8 +1561,9 @@
 
   /* ─────────── 일기 전체화면 보기 (v1.1.2) ───────────
      카드를 누르면 테마 배경이 화면 전체를 채우는 뷰어가 열립니다.
-     좌우 스와이프·‹ ›·키보드 ←/→ 로 넘기고, 그 자리에서 일기를 씁니다. */
-  var RD = { open: false, list: [], idx: 0, context: null, histPushed: false, expectPop: false, prevOverflow: '' };
+     좌우 스와이프·‹ ›·키보드 ←/→ 로 넘기고, 그 자리에서 일기를 씁니다.
+     v1.1.3 — 글자를 누르면 그 자리에서 바로 이어 쓰기(인라인 편집). */
+  var RD = { open: false, list: [], idx: 0, context: null, histPushed: false, expectPop: false, prevOverflow: '', edit: null };
 
   function rdEntriesFor(ctx) {
     if (ctx && ctx.kind === 'day') return entriesByDate(ctx.date);
@@ -1601,6 +1602,7 @@
   async function rdBuild() {
     var track = $('#readerTrack');
     if (!track) return;
+    if (RD.edit) { RD.edit = null; rdEditChrome(false); }
     track.innerHTML = RD.list.map(function (e, i) { return rdSlideHTML(e, i); }).join('');
     track.style.transition = 'none';
     track.style.transform = 'translate3d(0,0,0)';
@@ -1617,13 +1619,15 @@
     var theme = TH.theme(e.theme);
     var fnt = TH.font(e.font);
     var deco = TH.decoFrom(e.stickers, e.deco).filter(function (x) { return !!ST.MAP[x.id]; });
+    var hasTitle = !!(e.title && String(e.title).trim());
+    var hasBody = !!(e.body && String(e.body).trim());
     return '<section class="reader-slide hd-paper hd-theme-' + theme.id + '" data-ridx="' + i + '" style="font-family:' + esc(fnt.family) + '">' +
       '<div class="reader-deco" aria-hidden="true">' + TH.decoHTML(deco, 52, ST) + '</div>' +
       '<div class="reader-scroll" data-rscroll="' + i + '"><div class="reader-inner">' +
       '<div class="reader-meta"><span class="reader-date">' + d.getFullYear() + '. ' + pad2(d.getMonth() + 1) + '. ' + pad2(d.getDate()) + '. (' + wd + ')</span>' +
       (e.mood ? '<span class="reader-mood">' + esc(e.mood) + '</span>' : '') + '</div>' +
-      (e.title ? '<h2 class="reader-title">' + esc(e.title) + '</h2>' : '') +
-      (e.body ? '<div class="reader-body">' + esc(e.body) + '</div>' : '') +
+      '<h2 class="reader-title" data-rfield="title" data-ri="' + i + '" data-ph="제목을 눌러 쓰기">' + (hasTitle ? esc(e.title) : '') + '</h2>' +
+      '<div class="reader-body" data-rfield="body" data-ri="' + i + '" data-ph="여기를 눌러 이어서 쓰기">' + (hasBody ? esc(e.body) : '') + '</div>' +
       '<div class="reader-media" data-rmedia="' + i + '"></div>' +
       '<div class="reader-foot"><span>' + theme.icon + ' ' + esc(theme.name) + '</span><span>' + esc(fnt.name) + '</span></div>' +
       '</div></div></section>';
@@ -1697,6 +1701,7 @@
   }
 
   function closeReader(fromPop) {
+    if (RD.edit) rdCommitEdit();
     if (!RD.open) return;
     RD.open = false;
     var box = $('#diaryReader');
@@ -1743,10 +1748,12 @@
     if (!stage || !track) return;
     var s = null;
     stage.addEventListener('touchstart', function (ev) {
+      if (RD.edit) { s = null; return; }          /* 편집 중엔 글자 선택·커서가 우선이라 넘김 금지 */
       if (ev.touches.length !== 1) { s = null; return; }
       s = { x: ev.touches[0].clientX, y: ev.touches[0].clientY, dx: 0, dy: 0, lock: false };
     }, { passive: true });
     stage.addEventListener('touchmove', function (ev) {
+      if (RD.edit) return;
       if (!s || ev.touches.length !== 1) return;
       var t = ev.touches[0];
       s.dx = t.clientX - s.x;
@@ -1770,6 +1777,137 @@
     };
     stage.addEventListener('touchend', end, { passive: true });
     stage.addEventListener('touchcancel', end, { passive: true });
+  }
+
+  /* ─────────── 글자를 눌러 그 자리에서 이어 쓰기 (v1.1.3) ───────────
+     제목/본문을 contenteditable(plaintext-only)로 바꾸고 테마 서체·색·줄간격은 그대로 둡니다.
+     포커스가 빠지면 자동 저장하고, 스와이프·키보드 넘김은 편집이 끝날 때까지 막습니다. */
+  function rdFieldEl(i, field) {
+    var sl = $('.reader-slide[data-ridx="' + i + '"]');
+    return sl ? $('[data-rfield="' + field + '"]', sl) : null;
+  }
+
+  function rdEditChrome(on) {
+    document.body.classList.toggle('rd-typing', !!on);
+    var w = $('#readerWrite'), done = $('#readerDone');
+    if (w) w.hidden = !!on;
+    if (done) done.hidden = !on;
+    var p = $('#readerPrev'), nx = $('#readerNext');
+    if (on) {
+      if (p) p.hidden = true;
+      if (nx) nx.hidden = true;
+    } else {
+      rdUpdateChrome();
+    }
+  }
+
+  function rdPlaceCaret(el, x, y) {
+    try {
+      var sel = window.getSelection();
+      var r = null;
+      if (typeof x === 'number' && typeof y === 'number') {
+        if (document.caretRangeFromPoint) r = document.caretRangeFromPoint(x, y);
+        else if (document.caretPositionFromPoint) {
+          var cp = document.caretPositionFromPoint(x, y);
+          if (cp) { r = document.createRange(); r.setStart(cp.offsetNode, cp.offset); r.collapse(true); }
+        }
+      }
+      if (r && el.contains(r.startContainer)) { sel.removeAllRanges(); sel.addRange(r); return; }
+      r = document.createRange(); r.selectNodeContents(el); r.collapse(false);
+      sel.removeAllRanges(); sel.addRange(r);
+    } catch (e) {}
+  }
+
+  function rdStartEdit(i, field, pt) {
+    var entry = RD.list[i];
+    if (!entry || !RD.open) return;
+    var el = rdFieldEl(i, field);
+    if (!el) return;
+    if (RD.edit && RD.edit.el === el) return;      /* 이미 그 칸을 쓰는 중 */
+    if (RD.edit) rdCommitEdit();                    /* 다른 칸에서 옮겨올 때 먼저 저장 */
+    var raw = field === 'title' ? (entry.title || '') : (entry.body || '');
+    el.textContent = raw;                           /* 안내 문구를 걷어내고 순수 글자만 */
+    if (el.getAttribute('contenteditable') !== 'plaintext-only') el.setAttribute('contenteditable', 'plaintext-only');
+    if (!('contentEditable' in el) || el.contentEditable === 'inherit' || el.contentEditable === 'false') el.setAttribute('contenteditable', 'true');
+    el.classList.add('rd-editing');
+    el.setAttribute('role', 'textbox');
+    el.setAttribute('aria-label', field === 'title' ? '일기 제목 이어 쓰기' : '일기 본문 이어 쓰기');
+    el.onpaste = function (ev) {
+      try {
+        ev.preventDefault();
+        var t = ((ev.clipboardData || window.clipboardData).getData('text/plain') || '').replace(/\r\n?/g, '\n');
+        document.execCommand('insertText', false, t);
+      } catch (e) {}
+    };
+    el.onkeydown = function (ev) {
+      if (field === 'title' && (ev.key === 'Enter' || ev.keyCode === 13)) { ev.preventDefault(); return; }
+    };
+    RD.edit = { i: i, field: field, el: el, id: entry.id };
+    el._rdBlur = function () {
+      setTimeout(function () { if (RD.edit && RD.edit.el === el) rdCommitEdit(); }, 0);
+    };
+    el.addEventListener('blur', el._rdBlur);
+    rdEditChrome(true);
+    try { el.focus({ preventScroll: true }); } catch (e2) { try { el.focus(); } catch (e3) {} }
+    rdPlaceCaret(el, pt && pt.x, pt && pt.y);
+    setTimeout(function () {
+      if (RD.edit && RD.edit.el === el) {
+        try { el.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch (e4) {}
+      }
+    }, 90);
+  }
+
+  /* 편집을 끝내고 바뀐 글자만 저장 — 빈 값·변경 없음이면 원래대로 */
+  function rdCommitEdit() {
+    var ed = RD.edit;
+    if (!ed) return false;
+    RD.edit = null;
+    var el = ed.el, i = ed.i, field = ed.field;
+    var entry = RD.list[i];
+    if (el) {
+      try { el.removeEventListener('blur', el._rdBlur); } catch (e) {}
+      el.removeAttribute('contenteditable');
+      el.classList.remove('rd-editing');
+      el.removeAttribute('role');
+      el.removeAttribute('aria-label');
+      el.onpaste = null;
+      el.onkeydown = null;
+    }
+    rdEditChrome(false);
+    if (!entry || !el) return false;
+    var before = field === 'title' ? (entry.title || '') : (entry.body || '');
+    var val = (el.innerText != null ? el.innerText : el.textContent) || '';
+    val = val.replace(/\u00a0/g, ' ').replace(/\r\n?/g, '\n');
+    if (field === 'title') val = val.replace(/\n+/g, ' ').trim();
+    else val = val.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+    if (!val) {                                     /* 빈 제목·본문은 저장하지 않고 원래 값 유지 */
+      el.textContent = before;
+      toast('내용이 비어 있어 원래대로 두었어요', true, 1800);
+      return false;
+    }
+    if (val === before.trim()) { el.textContent = before; return false; }   /* 바뀐 게 없으면 토스트도 없음 */
+    entry[field] = val;
+    entry.updatedAt = nowISO();
+    saveState();
+    el.textContent = val;
+    try { renderDiary(); } catch (e5) {}
+    toast('저장했어요 ✨');
+    return true;
+  }
+
+  /* 뷰어에서 글자 칸을 누르면 그 자리에서 편집 */
+  function rdBindInlineEdit() {
+    var track = $('#readerTrack');
+    if (!track || track.getAttribute('data-rdedit') === '1') return;
+    track.setAttribute('data-rdedit', '1');
+    track.addEventListener('click', function (ev) {
+      if (!RD.open || lbIsOpen()) return;
+      var f = ev.target && ev.target.closest ? ev.target.closest('[data-rfield]') : null;
+      if (!f) return;
+      var i = Number(f.getAttribute('data-ri'));
+      if (isNaN(i)) { var sl = f.closest('.reader-slide'); i = sl ? Number(sl.getAttribute('data-ridx')) : RD.idx; }
+      rdStartEdit(i, f.getAttribute('data-rfield'), { x: ev.clientX, y: ev.clientY });
+    });
   }
 
   /* ─────────── 보관함 ─────────── */
@@ -2321,25 +2459,36 @@
     /* 사진 크게 보기 */
     bindLightbox();
 
-    /* 일기 전체화면 보기 */
-    $('#readerBack').onclick = function () { closeReader(false); };
-    $('#readerPrev').onclick = function () { rdGoTo(RD.idx - 1); };
-    $('#readerNext').onclick = function () { rdGoTo(RD.idx + 1); };
+    /* 일기 전체화면 보기 — 글자를 누르면 그 자리에서 이어 쓰기 */
+    rdBindInlineEdit();
+    $('#readerDone').onclick = function () { rdCommitEdit(); };
+    $('#readerBack').onclick = function () {
+      if (RD.edit) { rdCommitEdit(); return; }
+      closeReader(false);
+    };
+    $('#readerPrev').onclick = function () { if (RD.edit) rdCommitEdit(); rdGoTo(RD.idx - 1); };
+    $('#readerNext').onclick = function () { if (RD.edit) rdCommitEdit(); rdGoTo(RD.idx + 1); };
     $('#readerWrite').onclick = function () {
+      if (RD.edit) rdCommitEdit();
       var e = RD.list[RD.idx];
       openEditor(null, e ? e.date : (state.selectedDate || todayStr()));
     };
     rdBindSwipe();
-    /* 키보드 ←/→ — 라이트박스·작성창이 열려 있으면 양보 */
+    /* 키보드 ←/→ — 라이트박스·작성창이 열려 있거나 글자 편집 중이면 커서 이동에 양보 */
     document.addEventListener('keydown', function (e) {
-      if (!RD.open || lbIsOpen() || !$('#diarySheet').hidden) return;
+      if (!RD.open || lbIsOpen() || !$('#diarySheet').hidden || RD.edit) return;
       if (e.key === 'ArrowLeft') { e.preventDefault(); rdGoTo(RD.idx - 1); }
       else if (e.key === 'ArrowRight') { e.preventDefault(); rdGoTo(RD.idx + 1); }
     });
-    /* 안드로이드 뒤로가기(제스처·버튼) → 전체화면만 닫기 */
+    /* 안드로이드 뒤로가기(제스처·버튼) → 편집 중이면 저장만, 아니면 전체화면 닫기 */
     window.addEventListener('popstate', function () {
       if (RD.expectPop) { RD.expectPop = false; return; }
       if (!RD.open) return;
+      if (RD.edit) {
+        rdCommitEdit();
+        try { history.pushState({ harudamReader: 1 }, ''); RD.histPushed = true; } catch (e) {}
+        return;
+      }
       if (!$('#diarySheet').hidden) {
         closeEditor();
         try { history.pushState({ harudamReader: 1 }, ''); RD.histPushed = true; } catch (e) {}
@@ -2358,6 +2507,7 @@
     document.addEventListener('keydown', function (e) {
       if (e.key !== 'Escape') return;
       if (lbIsOpen()) return closeLightbox();
+      if (RD.edit) return rdCommitEdit();
       if (!$('#payBackdrop').hidden) return closePay();
       if (!$('#diarySheet').hidden) return closeEditor();
       if (!$('#memoSheet').hidden) return closeMemo();
@@ -2365,7 +2515,9 @@
     });
 
     document.addEventListener('visibilitychange', function () {
-      if (document.hidden && rec.active) stopRecording();
+      if (!document.hidden) return;
+      if (RD.edit) rdCommitEdit();
+      if (rec.active) stopRecording();
     });
   }
 
