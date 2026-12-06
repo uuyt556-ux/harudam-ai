@@ -496,7 +496,7 @@
             result = ENG.analyze(text);
             result.mode = 'rule';
             note = /timeout/.test(e.message)
-              ? 'AI 응답이 15초를 넘어 기본 정리로 처리했어요. (결과는 그대로 사용할 수 있어요)'
+              ? e.message + ' 기본 정리로 대신했어요.'
               : 'AI 연결에 실패해 기본 정리로 처리했어요. ' + e.message;
           }
         }

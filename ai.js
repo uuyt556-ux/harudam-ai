@@ -1,14 +1,21 @@
 /* ============================================================
    하루담 — Gemini 연결 (사용자 본인 API 키)
-   · /v1beta/models 동적 탐색 + 세대별 후보 혼합(4개)
-   · 429(무료 한도) · 5xx 에서도 다음 모델로 자동 폴백
-   · 모든 요청 15초 타임아웃 → 실패 시 규칙 기반 정리로 즉시 대체
+   · /v1beta/models 동적 탐색(4초) + 세대별 후보 혼합(4개)
+   · 429(무료 한도) · 5xx · timeout 에서도 다음 모델로 자동 폴백
+   · 모델당 타임아웃: 목록 4초 / 연결 테스트 8초 / AI 정리 12초
+   · 실패 시 규칙 기반 정리로 즉시 대체 (v1.1.6)
    ============================================================ */
 (function (global) {
   'use strict';
 
   var BASE = 'https://generativelanguage.googleapis.com/v1beta';
-  var TIMEOUT = 15000;
+  var TIMEOUT = 12000;            /* 모델당 호출 한도 (AI 정리) */
+  var TEST_TIMEOUT = 8000;        /* 모델당 호출 한도 (연결 테스트) */
+  var DISCOVER_TIMEOUT = 4000;    /* 모델 목록 조회 — 느리면 바로 정적 후보로 */
+  var BUDGET_ORGANIZE = 25000;    /* AI 정리 전체 대기 한도 (후보 4개를 다 돌아도 이 시간 안) */
+  var BUDGET_TEST = 20000;        /* 연결 테스트 전체 대기 한도 */
+  var TIMEOUT_MSG = '응답이 지연돼 연결하지 못했어요. 잠시 후 다시 시도해 주세요. (timeout)';
+  var NET_MSG = '인터넷 연결을 확인해 주세요. 네트워크 상태를 확인하고 다시 시도해 주세요.';
   var MAX_TRY = 4;
   var CACHE_KEY = 'harudam.models';
   var GOOD_KEY = 'harudam.modelGood';
@@ -125,12 +132,16 @@
     var c = sget(CACHE_KEY);
     if (!force && c && c.fp === f && c.list && c.list.length && (Date.now() - (c.t || 0)) < TTL) return c.list;
     var found = [];
+    /* 목록은 4초 안에 — 느리면 기다리지 않고 정적 후보(FALLBACK)로 바로 넘어간다 */
+    var deadline = Date.now() + DISCOVER_TIMEOUT;
     try {
       var token = '';
       for (var page = 0; page < 3; page++) {
+        var left = deadline - Date.now();
+        if (left <= 200) break;
         var url = BASE + '/models?pageSize=1000&key=' + encodeURIComponent(key) +
           (token ? '&pageToken=' + encodeURIComponent(token) : '');
-        var res = await fetchWithTimeout(url, { method: 'GET' }, TIMEOUT);
+        var res = await fetchWithTimeout(url, { method: 'GET' }, left);
         if (!res.ok) break;
         var json = await res.json();
         found = found.concat(pick(json.models));
@@ -142,13 +153,13 @@
     return found;
   }
 
-  /* ── 모델 후보 조합 (v1.1.5) ─────────────────────────────
+  /* ── 모델 후보 조합 (v1.1.6) ─────────────────────────────
      무료 키는 모델마다 한도가 따로 잡혀 있고 3.x 계열은 무료 한도가 0이거나
-     매우 낮아 429가 잦다. 예전에는 점수 상위 4개를 잘라 3.x만 후보가 됐고
-     무료 한도가 넉넉한 2.5-flash-lite·2.0-flash·flash-latest는 빠졌다.
-     → 이제는 세대·계열을 섞어 4개를 고른다.
-       1) 이전에 성공한 모델  2) 최신 3.x flash 1개
-       3) 2.5-flash-lite(무료 한도가 넉넉한 경량)  4) 2.0-flash · flash-latest */
+     매우 낮아 429·응답 지연이 잦다. 모바일에서 1~2초 안에 답을 받으려면
+     빠르고 무료 한도가 넉넉한 모델을 앞에 둬야 한다.
+     → 후보 4개를 이 순서로 고른다.
+       1) 이전에 성공한 모델(goodId)  2) gemini-2.5-flash-lite
+       3) gemini-2.0-flash  4) 최신 3.x flash 1개  5) gemini-flash-latest */
   async function candidates(key) {
     var f = fp(key);
     var found = await discover(key, false);
@@ -182,15 +193,16 @@
 
     /* 1) 이전에 성공한 모델 — 같은 키면 가장 믿을 만하다 */
     add(goodId);
-    /* 2) 최신 3.x flash 1개 (목록에 실제로 있는 모델 우선) */
-    add(pickModel(live, function (id) { return kind(id) === 'flash' && gen(id) >= 300; }, false) ||
-        pickModel(known, function (id) { return kind(id) === 'flash' && gen(id) >= 300; }, false));
-    /* 3) 무료 한도가 넉넉한 경량 모델 — 2.5-flash-lite 우선 */
+    /* 2) 무료 한도가 넉넉하고 응답이 빠른 경량 모델 — 2.5-flash-lite 최우선 */
     if (!add('gemini-2.5-flash-lite')) {
       add(pickModel(known, function (id) { return kind(id) === 'lite' && isFreeGenerous(id); }, true));
     }
-    /* 4) 안정 구세대·별칭 */
+    /* 3) 안정 구세대 2.0-flash */
     add('gemini-2.0-flash');
+    /* 4) 최신 3.x flash 1개 (목록에 실제로 있는 모델 우선) */
+    add(pickModel(live, function (id) { return kind(id) === 'flash' && gen(id) >= 300; }, false) ||
+        pickModel(known, function (id) { return kind(id) === 'flash' && gen(id) >= 300; }, false));
+    /* 5) 별칭 */
     add('gemini-flash-latest');
 
     /* 자리가 남으면 무료 한도가 넉넉한 모델 → 그다음 나머지(pro 제외)로 채운다 */
@@ -225,22 +237,41 @@
     return msg || ('Gemini 오류 (' + status + ')');
   }
 
-  /* ── 모델별 호출 + 자동 폴백 (v1.1.5) ────────────────────
+  /* ── 모델별 호출 + 자동 폴백 (v1.1.6) ────────────────────
      · 404 / 400(modelGone) → 다음 모델
      · 429(무료 한도) / 5xx(서버 혼잡) → 마지막 후보가 아니면 다음 모델
-     · 400 invalid key / 403 등 인증·키 오류 → 다른 모델도 소용없으니 즉시 중단
-     · 모두 429면 그때만 429 안내를 던진다 */
-  async function tryModels(key, body, models) {
-    var busy = null, gone = null;
-    for (var i = 0; i < models.length; i++) {
-      var model = models[i];
+     · timeout(응답 지연) → 다음 모델 (v1.1.6에서 새로 폴백)
+     · 오프라인·네트워크 단절 등 비-타임아웃 fetch 예외 → 다른 모델도 소용없으니 즉시 중단
+     · 400 invalid key / 403 등 인증·키 오류 → 즉시 중단
+     · 모두 실패하면 실제 원인 순서(busy → timeout → gone)로 한국어 안내
+     opts: { ms: 모델당 한도, deadline: 전체 마감 시각(Date.now() 기준 ms) } */
+  async function tryModels(key, body, models, opts) {
+    opts = opts || {};
+    var perModel = opts.ms || TIMEOUT;
+    var deadline = opts.deadline || 0;
+    var busy = null, gone = null, timedOut = false;
+    var list = models || [];
+    for (var i = 0; i < list.length; i++) {
+      var model = list[i];
+      var ms = perModel;
+      if (deadline) {
+        var left = deadline - Date.now();
+        if (left <= 300) { timedOut = true; break; }
+        if (left < ms) ms = left;
+      }
       var res, txt;
       try {
         res = await fetchWithTimeout(BASE + '/models/' + encodeURIComponent(model) + ':generateContent?key=' + encodeURIComponent(key), {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
-        }, TIMEOUT);
+        }, ms);
       } catch (e) {
-        throw new Error(e && e.message === 'timeout' ? 'timeout' : '인터넷 연결을 확인해 주세요.');
+        if (e && e.message === 'timeout') {
+          /* 응답 지연 — 마지막 후보가 아니면 다음 모델로 넘어간다 */
+          timedOut = true;
+          continue;
+        }
+        /* 오프라인·네트워크 단절: 다른 모델을 시도해도 같으므로 바로 알린다 */
+        throw new Error(NET_MSG);
       }
       txt = await res.text();
       if (res.ok) {
@@ -252,8 +283,10 @@
       if (modelGone(res.status, msg)) { gone = { status: res.status, txt: txt }; continue; }
       throw new Error(apiError(res.status, txt));
     }
+    /* 모두 실패 — 실제 원인에 맞는 안내 (한도/혼잡 → 지연 → 모델 없음) */
     if (busy) throw new Error(apiError(busy.status, busy.txt));
-    return { gone: true, msg: gone ? errText(gone.txt) : '', tried: models };
+    if (timedOut) throw new Error(TIMEOUT_MSG);
+    return { gone: true, msg: gone ? errText(gone.txt) : '', tried: list };
   }
 
   function extractJson(txt) {
@@ -299,14 +332,15 @@
       }
     };
     var c = await candidates(key);
-    var r = await tryModels(key, body, c.list);
+    var deadline = Date.now() + BUDGET_ORGANIZE;
+    var r = await tryModels(key, body, c.list, { ms: TIMEOUT, deadline: deadline });
     if (!r.model) {
       /* 후보가 전부 사라진 모델이면 목록을 새로 받아 새 모델까지 한 번 더 시도.
-         429·5xx는 목록을 새로 받아도 달라지지 않으므로 여기 오지 않는다. */
+         429·5xx·timeout은 목록을 새로 받아도 달라지지 않으므로 여기 오지 않는다. */
       await discover(key, true);
       var c2 = await candidates(key);
       var fresh = c2.all.filter(function (id) { return c.list.indexOf(id) === -1; }).slice(0, MAX_TRY);
-      if (fresh.length) r = await tryModels(key, body, fresh);
+      if (fresh.length) r = await tryModels(key, body, fresh, { ms: TIMEOUT, deadline: deadline });
     }
     if (!r.model) throw new Error('이 키로 쓸 수 있는 Gemini 모델을 찾지 못했어요. AI Studio에서 새 키를 만들어 주세요.');
     var json = readAnswer(r.text);
@@ -322,13 +356,14 @@
       contents: [{ role: 'user', parts: [{ text: '연결 확인. "하루담 연결됨"이라고만 답해.' }] }],
       generationConfig: { temperature: 0, maxOutputTokens: 32 }
     };
-    var r = await tryModels(key, body, c.list);
+    var r = await tryModels(key, body, c.list, { ms: TEST_TIMEOUT, deadline: Date.now() + BUDGET_TEST });
     if (!r.model) throw new Error('모델은 보이지만 호출이 막혔어요. 새 API 키를 만들어 주세요.');
     return { model: r.model, candidates: c.all.length };
   }
 
   global.HDGemini = {
-    TIMEOUT: TIMEOUT, organize: organize, test: test,
+    TIMEOUT: TIMEOUT, TEST_TIMEOUT: TEST_TIMEOUT, DISCOVER_TIMEOUT: DISCOVER_TIMEOUT,
+    organize: organize, test: test,
     discover: discover, candidates: candidates, extractJson: extractJson, readAnswer: readAnswer,
     tryModels: tryModels, FALLBACK: FALLBACK, MAX_TRY: MAX_TRY
   };
