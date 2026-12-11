@@ -551,6 +551,8 @@
           );
           var data = (r && r.data) || {};
           heard = String(data.transcript || '').replace(/\s+/g, ' ').trim();
+          /* "…" 처럼 들린 말이 없는 받아쓰기는 빈 것으로 본다 */
+          if (heard.replace(/[^0-9A-Za-z가-힣]/g, '').length < 2) heard = '';
           if (heard && !text) { ta.value = heard; updateMemoCount(); }
           var source = text || heard;
           if (!source) {

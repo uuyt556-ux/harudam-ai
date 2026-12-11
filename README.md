@@ -26,7 +26,7 @@
 - **녹음 안내 문구**: 실시간 받아쓰기가 안 되는 브라우저·권한 오류·마이크 동시 사용 오류에서도 `✨ AI 정리를 누르면 녹음 파일을 받아 적어요`라고 알려 주고, 녹음이 끝나면 `녹음 완료 · 00:10 · ✨ AI 정리를 누르면 받아 적어요`로 안내합니다.
 - **중복 호출 방어**: 정리 중에 버튼을 다시 눌러도 한 번만 실행되고, 성공·실패·시간 초과 어느 경우에도 버튼 문구와 활성 상태가 복구됩니다.
 - **인앱결제 그대로**: v1.1.9의 `billing.js`·플레이 결제 UI·`PLAY_PAID_GATE`·`PLAY_LEGACY_FREE`는 건드리지 않았습니다. `sw.js` 캐시 키만 `harudam-v1.1.10`으로 올려 새 `app.js`·`ai.js`가 바로 반영됩니다(Play 앱은 웹을 그대로 불러오므로 AAB 재빌드 불필요).
-- 회귀 테스트: `scripts/test_audio_organize.py` 30항목(녹음만으로 받아쓰기·WAV 변환·transcript 채우기·키 없음 안내·AI 실패 시 기본 정리·응답 본문 멈춤 타임아웃·무한 대기 복구), `scripts/test_play_billing.py` 80항목, `scripts/smoke_core.py` 11항목 통과.
+- 회귀 테스트: `scripts/test_audio_organize.py` 34항목(녹음만으로 받아쓰기·WAV 변환·transcript 채우기·키 없음 안내·AI 실패 시 기본 정리·응답 본문 멈춤 타임아웃·무한 대기 복구), `scripts/test_play_billing.py` 80항목, `scripts/smoke_core.py` 11항목 통과.
 
 ## v1.1.9 — Google Play 인앱결제(하루담 프리미엄) 연결 (2026-12-11)
 

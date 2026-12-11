@@ -146,6 +146,13 @@ def new_page(browser, url, key=None, variant="ok"):
                 route.fulfill(status=500, content_type="application/json",
                               body=json.dumps({"error": {"message": "internal error"}}))
                 return
+            if variant == "empty-transcript":
+                obj = dict(AI_JSON)
+                obj["transcript"] = "…"
+                obj["summary"] = ""
+                route.fulfill(status=200, content_type="application/json",
+                              body=json.dumps(gemini_envelope(obj), ensure_ascii=False))
+                return
             route.fulfill(status=200, content_type="application/json",
                           body=json.dumps(gemini_envelope(AI_JSON)))
             return
@@ -298,6 +305,23 @@ def main():
         check("F1 멈춰도 버튼이 풀린다", (not st["disabled"]) and st["text"] == "✨ AI 정리하기", st)
         check("F2 30초대에 끝남(무한 대기 없음)", 25 < took < 40, "%.1fs" % took)
         check("F3 기본 정리로 대체", page.locator("#organizeResult .res-card").count() == 1)
+        ctx.close()
+
+        # ── H. 받아쓰기가 "…"(못 알아들음) → 가짜 메모로 정리하지 않고 안내 ──
+        ctx, page, errors, calls = new_page(browser, base, key="AIzaTEST-key-0123456789abcdef",
+                                           variant="empty-transcript")
+        page.evaluate("""u => {
+            HDApp.rec.audio = {data: u, mime: 'audio/wav', duration: 1};
+            document.querySelector('#memoText').value = '';
+        }""", wav_url)
+        page.click("#btnOrganize")
+        page.wait_for_function("() => !document.querySelector('#btnOrganize').disabled", timeout=30000)
+        st = button_state(page)
+        toast = page.locator("#toast").inner_text()
+        check("H1 못 알아들으면 버튼 복구", (not st["disabled"]) and st["text"] == "✨ AI 정리하기", st)
+        check("H2 안내 문구", "알아듣지 못했" in toast, toast)
+        check("H3 메모 칸에 '…' 안 남음", page.evaluate("document.querySelector('#memoText').value") == "")
+        check("H4 결과 카드 안 뜸", page.locator("#organizeResult .res-card").count() == 0)
         ctx.close()
 
         browser.close()
