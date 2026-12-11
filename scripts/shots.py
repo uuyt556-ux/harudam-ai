@@ -1,0 +1,25 @@
+import importlib.util
+from playwright.sync_api import sync_playwright
+spec=importlib.util.spec_from_file_location("t","/workspace/work/harudam-119/scripts/test_play_billing.py")
+t=importlib.util.module_from_spec(spec); spec.loader.exec_module(t)
+httpd=t.serve()
+base="http://127.0.0.1:%d/index.html"%t.PORT
+with sync_playwright() as pw:
+    b=pw.chromium.launch(executable_path=t.CHROME,args=["--no-sandbox"])
+    ctx,page,errors=t.new_page(b, base+"?nosplash=1")
+    page.evaluate("HDApp.go('settings')"); page.wait_for_timeout(400)
+    page.screenshot(path="/workspace/work/harudam-119/scripts/shot-web-settings.png")
+    page.click('[data-plan="monthly"]'); page.wait_for_timeout(400)
+    page.screenshot(path="/workspace/work/harudam-119/scripts/shot-web-pay.png")
+    ctx.close()
+    ctx,page,errors=t.new_page(b, base+"?channel=play&nosplash=1", mock=True)
+    page.evaluate("HDApp.go('settings')"); page.wait_for_timeout(600)
+    page.screenshot(path="/workspace/work/harudam-119/scripts/shot-play-settings.png")
+    page.click('#planList [data-sku="harudam_pass_monthly"]'); page.wait_for_timeout(400)
+    page.screenshot(path="/workspace/work/harudam-119/scripts/shot-play-modal.png")
+    page.click("#btnPlayBuy"); page.wait_for_timeout(1200)
+    page.evaluate("HDApp.go('settings')"); page.wait_for_timeout(400)
+    page.screenshot(path="/workspace/work/harudam-119/scripts/shot-play-member.png")
+    print("errors", errors[:3])
+    ctx.close(); b.close()
+httpd.shutdown()

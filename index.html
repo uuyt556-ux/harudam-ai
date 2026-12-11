@@ -16,7 +16,7 @@
 <meta name="apple-mobile-web-app-title" content="하루담">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="mobile-web-app-capable" content="yes">
-<link rel="stylesheet" href="styles.css?v=1.1.6">
+<link rel="stylesheet" href="styles.css?v=1.1.9">
 <!-- 글씨체 20종(한국어 Google Fonts) — 화면 그리기를 막지 않도록 미리 받아 두고 적용 -->
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -240,6 +240,8 @@
           <button class="btn primary" id="btnVoucher" type="button">등록</button>
         </div>
         <p class="voucher-msg" id="voucherMsg">입금 후 받은 이용권 코드를 넣으면 바로 열려요.</p>
+        <button class="btn soft block" id="btnRestorePurchases" type="button" hidden>구매 복원</button>
+        <p class="fine" id="playPurchaseNote" hidden>Google Play에서 결제한 이용권은 이 Google 계정에 저장돼요. 기기를 바꾸거나 앱을 다시 깔았을 때는 '구매 복원'을 눌러 주세요.</p>
       </div>
 
       <div class="card">
@@ -253,7 +255,7 @@
       </div>
 
       <div class="card about-card">
-        <div class="about-brand"><img src="icon-192.png" alt=""><div><b>하루담</b><span>HaruDam · v<span id="appVersion">1.1.6</span></span></div></div>
+        <div class="about-brand"><img src="icon-192.png" alt=""><div><b>하루담</b><span>HaruDam · v<span id="appVersion">1.1.9</span></span></div></div>
         <p class="fine">말로 남기고, 예쁘게 꾸미는 나만의 하루 기록.</p>
         <div class="about-links">
           <a href="privacy.html">개인정보처리방침</a>
@@ -365,18 +367,26 @@
     <button class="icon-btn modal-x" id="payClose" type="button" aria-label="닫기">✕</button>
     <h2 id="payTitle">이용권 결제</h2>
     <p class="modal-plan" id="payPlan"></p>
-    <div class="pay-amount"><b id="payAmount">4,900</b><span>원</span></div>
-    <div class="bank-box">
-      <div class="bank-row"><span>은행</span><b>카카오뱅크</b></div>
-      <div class="bank-row"><span>계좌</span><b id="bankAccount">3333-06-3329778</b><button class="btn ghost xs" id="copyAccount" type="button">복사</button></div>
-      <div class="bank-row"><span>예금주</span><b>이원철</b></div>
+    <div id="payWeb">
+      <div class="pay-amount"><b id="payAmount">4,900</b><span>원</span></div>
+      <div class="bank-box">
+        <div class="bank-row"><span>은행</span><b>카카오뱅크</b></div>
+        <div class="bank-row"><span>계좌</span><b id="bankAccount">3333-06-3329778</b><button class="btn ghost xs" id="copyAccount" type="button">복사</button></div>
+        <div class="bank-row"><span>예금주</span><b>이원철</b></div>
+      </div>
+      <ol class="pay-steps">
+        <li>위 계좌로 <b id="payAmount2">4,900원</b>을 입금해 주세요.</li>
+        <li>입금자명과 앱 닉네임을 <a href="mailto:uuyt556@gmail.com">uuyt556@gmail.com</a>으로 보내 주세요.</li>
+        <li>확인 후 <b>이용권 코드</b>를 보내 드려요. 설정 → 이용권 등록에 넣으면 바로 열려요.</li>
+      </ol>
+      <p class="fine center">영업일 기준 1일 이내 · 자동 결제 없음</p>
     </div>
-    <ol class="pay-steps">
-      <li>위 계좌로 <b id="payAmount2">4,900원</b>을 입금해 주세요.</li>
-      <li>입금자명과 앱 닉네임을 <a href="mailto:uuyt556@gmail.com">uuyt556@gmail.com</a>으로 보내 주세요.</li>
-      <li>확인 후 <b>이용권 코드</b>를 보내 드려요. 설정 → 이용권 등록에 넣으면 바로 열려요.</li>
-    </ol>
-    <p class="fine center">영업일 기준 1일 이내 · 자동 결제 없음</p>
+    <div id="payPlay" hidden>
+      <div class="pay-amount"><b id="payPlayAmount">4,900원</b></div>
+      <p class="fine" id="payPlayNote">Google Play 결제창이 열리고, 결제가 끝나면 바로 프리미엄이 열려요.</p>
+      <button class="btn primary block" id="btnPlayBuy" type="button">Google Play로 결제</button>
+      <p class="fine center">Google Play 계정으로 결제 · 해지·환불은 Play 스토어 구독에서</p>
+    </div>
   </div>
 </div>
 
@@ -431,10 +441,11 @@
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-<script src="stickers.js?v=1.1.6"></script>
-<script src="themes.js?v=1.1.6"></script>
-<script src="engine.js?v=1.1.6"></script>
-<script src="ai.js?v=1.1.6"></script>
-<script src="app.js?v=1.1.6"></script>
+<script src="stickers.js?v=1.1.9"></script>
+<script src="themes.js?v=1.1.9"></script>
+<script src="engine.js?v=1.1.9"></script>
+<script src="ai.js?v=1.1.9"></script>
+<script src="billing.js?v=1.1.9"></script>
+<script src="app.js?v=1.1.9"></script>
 </body>
 </html>

@@ -846,11 +846,17 @@ mark { background: #FFF0B8; color: inherit; border-radius: 3px; padding: 0 1px; 
 .stk-svg { display: block; }
 
 /* ══════════════════ 구글 플레이 빌드(?channel=play) ══════════════════
-   앱 안에서 유료 결제를 팔 수 없어(플레이 결제 정책) 구매·코드 등록 UI를 감춥니다. */
-html.channel-play #planList,
+   앱 안에서는 계좌이체·이용권 코드를 받지 않습니다(플레이 결제 정책).
+   요금제 카드와 결제 모달은 Google Play 인앱결제(billing.js) 화면으로 씁니다. */
 html.channel-play .voucher-row,
-html.channel-play #voucherMsg,
-html.channel-play #payBackdrop { display: none !important; }
+html.channel-play #voucherMsg { display: none !important; }
+
+html.channel-play .plan .p-trial { color: var(--lav-d); font-weight: 700; }
+.p-trial { display: block; font-size: 10.5px; color: var(--lav-d); margin-top: 1px; }
+.btn.block { display: flex; width: 100%; }
+#payPlay .fine { margin: 6px 0 14px; text-align: left; line-height: 1.6; }
+#payPlay .btn.block { margin: 4px 0 10px; }
+#playPurchaseNote { margin: 10px 0 0; }
 
 /* ════════════════════════════════════════════════════════════
    일기장 테마 20종 · 글씨체 20종 · 다꾸 스티커 꾸미기 (v1.1.0)

@@ -1,10 +1,11 @@
 /* 하루담 HaruDam — service worker */
-var CACHE = 'harudam-v1.1.8';
+var CACHE = 'harudam-v1.1.9';
 var ASSETS = [
   './',
   './index.html',
   './styles.css',
   './app.js',
+  './billing.js',
   './engine.js',
   './stickers.js',
   './themes.js',
