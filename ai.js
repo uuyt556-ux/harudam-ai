@@ -8,6 +8,7 @@
    · 녹음 파일 변환(디코딩·샘플링)도 시간 한도를 둔다 — 기기에서 멈춰도 6초 안에 포기한다 (v1.1.11)
    · JSON 정리가 안 되는 모델이면 "받아적기만" 하는 단순 요청으로 한 번 더 시도한다 (v1.1.11)
    · 생각(thinking) 시간을 꺼서 5초 녹음에 20~40초를 기다리지 않는다 (v1.1.11)
+   · 1차(JSON 정리)가 시간 초과·혼잡·JSON 실패로 끝나도 2차(받아적기)까지 반드시 간다 (v1.1.12)
    · 실패 시 규칙 기반 정리로 즉시 대체 (v1.1.6)
    ============================================================ */
 (function (global) {
@@ -15,13 +16,13 @@
 
   var BASE = 'https://generativelanguage.googleapis.com/v1beta';
   var TIMEOUT = 12000;            /* 모델당 호출 한도 (AI 정리) */
-  var TIMEOUT_AUDIO = 9000;       /* 모델당 호출 한도 (녹음 파일 업로드 포함) */
+  var TIMEOUT_AUDIO = 12000;      /* 모델당 호출 한도 (녹음 파일 업로드 포함) — 모바일 회선에서 9초는 너무 짧다 (v1.1.12) */
   var TEST_TIMEOUT = 8000;        /* 모델당 호출 한도 (연결 테스트) */
   var DISCOVER_TIMEOUT = 4000;    /* 모델 목록 조회 — 느리면 바로 정적 후보로 */
   var BUDGET_ORGANIZE = 25000;    /* AI 정리 전체 대기 한도 (후보 4개를 다 돌아도 이 시간 안) */
-  var BUDGET_ORGANIZE_AUDIO = 11500; /* 녹음 파일 받아쓰기(JSON 정리) 전체 한도 */
-  var BUDGET_TRANSCRIBE = 9000;      /* 받아적기만 하는 2차 시도 전체 한도 */
-  var TIMEOUT_TRANSCRIBE = 8000;     /* 받아적기 2차 시도 — 모델당 한도 */
+  var BUDGET_ORGANIZE_AUDIO = 22000; /* 1차 녹음 받아쓰기(JSON 정리) 전체 한도 — 모델 2개는 돌 수 있게 (v1.1.12) */
+  var BUDGET_TRANSCRIBE = 14000;     /* 받아적기만 하는 2차 시도 전체 한도 (v1.1.12) */
+  var TIMEOUT_TRANSCRIBE = 10000;    /* 받아적기 2차 시도 — 모델당 한도 (v1.1.12) */
   var CONVERT_LIMIT = 6000;          /* 녹음 파일 → WAV 변환 전체 한도 */
   var DECODE_LIMIT = 3500;           /* decodeAudioData 한도 — 안드로이드에서 멈추는 경우가 있다 */
   var MAX_SEC = 180;                 /* 받아적기용 녹음 길이 상한(3분) — 메모리·요청 크기 보호 */
@@ -591,6 +592,31 @@
     return out;
   }
 
+  /* ── 실패 원인 구분 (v1.1.12) ───────────────────────────────
+     1차(JSON 정리)가 실패해도 2차(받아적기)로 넘어갈 실패인지 판단한다.
+     · 다시 시도해도 같은 결과인 실패(키·권한·오프라인·안전 차단)만 즉시 중단.
+     · timeout(응답 지연)·429(한도)·5xx(혼잡)·JSON 형식 실패는 2차 경로로 넘긴다. */
+  function fatalAiError(e) {
+    var m = String((e && e.message) || '');
+    if (!m) return false;
+    if (m === NET_MSG) return true;                              /* 오프라인·네트워크 단절 */
+    if (/API 키가 올바르지|403|권한이 없어요/.test(m)) return true;  /* 키·권한 */
+    if (/AI가 정리할 수 없다고 판단/.test(m)) return true;          /* 안전 차단 */
+    return false;
+  }
+  function isTimeoutMsg(m) { return /timeout|지연/.test(String(m || '')); }
+  function isBusyMsg(m) {
+    return /429|한도를 넘|무료 호출|RESOURCE_EXHAUSTED|호출이 막혔|서버가 잠시/.test(String(m || ''));
+  }
+  /* 1·2차가 모두 실패했을 때 사용자에게 보여 줄 원인을 고른다 (한도·혼잡 → 지연 순) */
+  function pickFatal(e1, e2) {
+    if (e1 && isBusyMsg(e1.message)) return e1;
+    if (e2 && isBusyMsg(e2.message)) return e2;
+    if (e1 && isTimeoutMsg(e1.message)) return e1;
+    if (e2) return e2;
+    return e1;
+  }
+
   async function organize(key, text, today, audio) {
     var started = Date.now();
     var isAudio = !!(audio && audio.data);
@@ -625,35 +651,50 @@
         responseSchema: global.HDEngine ? global.HDEngine.SCHEMA : undefined
       }
     };
-    var c = await candidates(key);
-    if (deadline - Date.now() <= 300) throw new Error(TIMEOUT_MSG);
-    emit('organize', c.list[0]);
-    var r = await tryModels(key, body, c.list, { ms: isAudio ? TIMEOUT_AUDIO : TIMEOUT, deadline: deadline, audio: !!part });
-    if (!r.model) {
-      /* 후보가 전부 사라진 모델이면 목록을 새로 받아 새 모델까지 한 번 더 시도.
-         429·5xx·timeout·오디오 미지원은 목록을 새로 받아도 달라지지 않으므로 여기 오지 않는다. */
-      var left = deadline - Date.now();
-      if (left > DISCOVER_TIMEOUT + 500) {
-        await discover(key, true);
-        var c2 = await candidates(key);
-        var fresh = c2.all.filter(function (id) { return c.list.indexOf(id) === -1; }).slice(0, MAX_TRY);
-        if (fresh.length) r = await tryModels(key, body, fresh, { ms: isAudio ? TIMEOUT_AUDIO : TIMEOUT, deadline: deadline, audio: !!part });
+    var c = null, r = null, e1 = null;
+    /* 1차: JSON 정리 — 오디오가 있어도 이 경로를 먼저 시도한다.
+       실패(시간 초과·혼잡·JSON 형식)해도 여기서 organize()를 빠져나가지 않고
+       2차(받아적기)까지 간다 (v1.1.12 — 예전에는 timeout 이 나면 2차를 아예 못 갔다) */
+    try {
+      c = await candidates(key);
+      if (deadline - Date.now() <= 300) throw new Error(TIMEOUT_MSG);
+      emit('organize', c.list[0]);
+      r = await tryModels(key, body, c.list, { ms: isAudio ? TIMEOUT_AUDIO : TIMEOUT, deadline: deadline, audio: !!part });
+      if (!r.model) {
+        /* 후보가 전부 사라진 모델이면 목록을 새로 받아 새 모델까지 한 번 더 시도.
+           429·5xx·timeout·오디오 미지원은 목록을 새로 받아도 달라지지 않으므로 여기 오지 않는다. */
+        var left = deadline - Date.now();
+        if (left > DISCOVER_TIMEOUT + 500) {
+          await discover(key, true);
+          var c2 = await candidates(key);
+          var fresh = c2.all.filter(function (id) { return c.list.indexOf(id) === -1; }).slice(0, MAX_TRY);
+          if (fresh.length) r = await tryModels(key, body, fresh, { ms: isAudio ? TIMEOUT_AUDIO : TIMEOUT, deadline: deadline, audio: !!part });
+        }
       }
-    }
-    if (r.model) {
-      try {
+      if (r.model) {
         var json = readAnswer(r.text);
         return { data: json, model: r.model };
-      } catch (eJson) {
-        if (!part) throw eJson;
-        emit('organize-json-failed', r.model);
       }
+    } catch (eCatch) {
+      e1 = eCatch;
+      if (fatalAiError(eCatch)) throw eCatch;   /* 키·권한·오프라인 — 2차도 소용없다 */
+      if (!part) throw eCatch;
+      emit('organize-json-failed', (r && r.model) || '');
     }
     /* 2차: 받아적기만 (스키마 없이) — 여기서 성공하면 화면이 규칙 정리로 마무리한다 */
     if (part) {
       emit('transcribe');
-      var t2 = await transcribe(key, part, Date.now() + BUDGET_TRANSCRIBE);
+      var t2 = '', e2 = null;
+      try {
+        t2 = await transcribe(key, part, Date.now() + BUDGET_TRANSCRIBE);
+      } catch (eT) {
+        e2 = eT;
+        if (fatalAiError(eT)) throw eT;
+      }
       if (t2) return { data: { transcript: t2 }, model: 'transcribe', transcriptOnly: true };
+      /* 두 경로 모두 실패 — 원인(한도·혼잡 / 응답 지연)을 살려 안내한다 */
+      var fatal = pickFatal(e1, e2);
+      if (fatal) throw fatal;
     }
     if (isAudio) throw new Error('이 녹음은 AI가 읽지 못했어요. 내용을 직접 적어 주세요.');
     throw new Error('이 키로 쓸 수 있는 Gemini 모델을 찾지 못했어요. AI Studio에서 새 키를 만들어 주세요.');
@@ -676,7 +717,7 @@
   global.HDGemini = {
     TIMEOUT: TIMEOUT, TIMEOUT_AUDIO: TIMEOUT_AUDIO, TEST_TIMEOUT: TEST_TIMEOUT, DISCOVER_TIMEOUT: DISCOVER_TIMEOUT,
     BUDGET_ORGANIZE: BUDGET_ORGANIZE, BUDGET_ORGANIZE_AUDIO: BUDGET_ORGANIZE_AUDIO,
-    BUDGET_TRANSCRIBE: BUDGET_TRANSCRIBE, CONVERT_LIMIT: CONVERT_LIMIT, MAX_SEC: MAX_SEC,
+    BUDGET_TRANSCRIBE: BUDGET_TRANSCRIBE, TIMEOUT_TRANSCRIBE: TIMEOUT_TRANSCRIBE, CONVERT_LIMIT: CONVERT_LIMIT, MAX_SEC: MAX_SEC,
     organize: organize, test: test, transcribe: transcribe,
     discover: discover, candidates: candidates, extractJson: extractJson, readAnswer: readAnswer,
     tryModels: tryModels, toInlineAudio: toInlineAudio, wavBase64: wavBase64, toMono: toMono,

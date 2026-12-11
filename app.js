@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  var APP = { name: '하루담', en: 'HaruDam', version: '1.1.11', contact: 'uuyt556@gmail.com' };
+  var APP = { name: '하루담', en: 'HaruDam', version: '1.1.12', contact: 'uuyt556@gmail.com' };
   var ST = window.HDStickers;
   var ENG = window.HDEngine;
   var TH = window.HDTheme;
@@ -531,7 +531,9 @@
   /* AI 정리가 끝나기를 기다리는 최대 시간 — 이 시간이 지나면 무조건 버튼을 풀고 안내한다.
      (ai.js 안에서도 모델별·전체 한도가 걸려 있지만, 화면이 절대 멈추지 않도록 한 겹 더) */
   var AI_WAIT_TEXT = 30000;
-  var AI_WAIT_AUDIO = 28000;
+  /* 녹음 받아쓰기: 1차 JSON 정리 22초 + 2차 받아적기 14초 = 최대 36초.
+     그보다 짧으면 2차가 돌고 있는데 화면이 먼저 끊어 버린다 (v1.1.12) */
+  var AI_WAIT_AUDIO = 42000;
   var ORGANIZING = false;      /* 버튼을 두 번 눌러도 한 번만 돌게 */
   var lastAudioDiag = null;    /* 최근 음성 받아쓰기 진단 — 설정 화면에 보여 준다 */
 
@@ -553,9 +555,21 @@
     try { var v = localStorage.getItem('harudam.lastAudioDiag'); if (v) lastAudioDiag = JSON.parse(v); } catch (e) {}
     return lastAudioDiag;
   }
+  /* 진단 시각은 기기 시간(로컬)으로 보여 준다 — 저장은 ISO(UTC)지만 그대로 잘라 쓰면
+     한국 시간과 9시간 어긋난다 (v1.1.12, 예: 12-11 21:23 → 12-12 06:23) */
+  function diagWhen(at) {
+    if (!at) return '';
+    var d = (at instanceof Date) ? at : new Date(at);
+    function p2(n) { return (n < 10 ? '0' : '') + n; }
+    if (isNaN(d.getTime())) {
+      /* 예전 기록이 이미 'MM-DD HH:MM' 문자열이면 그대로 */
+      return String(at).replace('T', ' ').slice(5, 16);
+    }
+    return p2(d.getMonth() + 1) + '-' + p2(d.getDate()) + ' ' + p2(d.getHours()) + ':' + p2(d.getMinutes());
+  }
   function diagText(d) {
     if (!d) return '';
-    var t = String(d.at || '').replace('T', ' ').slice(5, 16);
+    var t = diagWhen(d.at);
     var sec = '녹음 ' + (d.sec || 0) + '초';
     var conv = '변환 ' + (d.conv === 'ok' ? '정상' : (d.conv || '실패')) + (d.convMs ? '(' + d.convMs + 'ms)' : '');
     var res = d.err ? '실패: ' + d.err : ((d.mode === 'transcribe' ? 'AI 받아쓰기(기본 정리)' : 'AI 정리') +

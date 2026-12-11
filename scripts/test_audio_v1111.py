@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
-"""하루담 v1.1.11 — 녹음 후 AI 받아쓰기 '멈춤' 회귀 검사 (Gemini 응답은 모킹)
+"""하루담 v1.1.12 — 녹음 후 AI 받아쓰기 '멈춤' 회귀 검사 (Gemini 응답은 모킹)
 
 검사 항목
   A. 실제 MediaRecorder 녹음(webm/opus) → WAV 변환 → transcript 채움 → 버튼 복구
   B. 진행 표시: 기다리는 동안 버튼에 'N초'가 올라간다 (멈춘 것처럼 보이지 않음)
   C. decodeAudioData 가 영영 안 끝나는 기기 → 변환 4초 안에 포기, 6초 안에 안내
-  D. 모델이 30초씩 늦게 답하는 상황 → 전체 28초 안에 버튼 복구(예전 50초)
+  D. 모델이 영영 안 답하는 상황 → 1차 22초 + 2차 14초 = 42초 안에 버튼 복구(v1.1.12)
   E. JSON+오디오를 거절(400)하는 모델 → '받아적기만' 2차 경로로 성공
   F. thinkingConfig: 2.5/3.x 에는 켜서 보내고 2.0-flash 에는 넣지 않는다
   G. thinkingConfig 를 모르는 모델(400 Unknown name) → 필드 빼고 같은 모델 재시도
   H. 3분 초과 녹음 → 변환 시도 없이 바로 안내
   I. 글로만 정리(기존 동작) — 오디오 안 실림, 프롬프트 유지
-  J. 설정 화면에 최근 음성 진단 문구 표시
+  J. 설정 화면에 최근 음성 진단 문구 표시(기기 시간으로 표시)
+  K. 1차 JSON 정리가 timeout 으로 끝나도 organize() 가 끝나지 않고 2차 받아적기로 성공한다
+     (v1.1.11 의 폴백 누락 회귀 검사)
+  L. 1차가 429(무료 한도)로 막혀도 2차 받아적기로 성공한다
 
 실행:
   LD_LIBRARY_PATH=/workspace/work/pw-libs/usr/lib/x86_64-linux-gnu \
@@ -102,7 +105,7 @@ def envelope(obj, raw=None):
 
 def new_page(browser, url, key=None, handler=None):
     ctx = browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True,
-                              has_touch=True, locale="ko-KR")
+                              has_touch=True, locale="ko-KR", timezone_id="Asia/Seoul")
     page = ctx.new_page()
     errors, calls = [], []
     page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
@@ -175,6 +178,52 @@ def page_fetch_delay(page, ms, payload=None):
     }""", {"ms": ms, "body": body})
 
 
+def page_fetch_first_stage(page, mode="hang",
+                           raw_text="내일 아침까지 거래처에 견적서 보내고 저녁에 광고 정산 확인"):
+    """1차(JSON 정리: responseSchema/MIME 있음)만 실패시키고 2차(받아적기)는 정상 응답.
+       mode='hang' → 1차 응답을 영영 주지 않는다(모델당 한도 timeout)
+       mode='busy' → 1차는 429(Resource exhausted)로 바로 막힌다"""
+    env = json.dumps({"candidates": [{"content": {"parts": [{"text": raw_text}]}, "finishReason": "STOP"}]},
+                     ensure_ascii=False)
+    page.evaluate("""cfg => {
+        const real = window.fetch;
+        window.__fsCalls = [];
+        window.fetch = function (u, o) {
+            const s = String(u);
+            if (s.indexOf(':generateContent') < 0) return real(u, o);
+            let body = {};
+            try { body = JSON.parse((o && o.body) || '{}'); } catch (e) {}
+            const gc = body.generationConfig || {};
+            const firstStage = !!(gc.responseSchema || gc.responseMimeType);
+            const parts = ((body.contents || [{}])[0] || {}).parts || [];
+            window.__fsCalls.push({url: s, hasSchema: firstStage, parts: parts});
+            if (firstStage) {
+                if (cfg.mode === 'busy') {
+                    return Promise.resolve({ ok: false, status: 429, text: function () {
+                        return Promise.resolve(JSON.stringify({ error: { message:
+                            'Resource has been exhausted (e.g. check quota).' } })); } });
+                }
+                return new Promise(function () {});   /* 영영 응답 없음 → timeout */
+            }
+            return Promise.resolve({ ok: true, status: 200, text: function () {
+                return Promise.resolve(cfg.env); } });
+        };
+    }""", {"mode": mode, "env": env})
+
+
+def first_stage_calls(calls):
+    return [c for c in calls if c.get("hasSchema")]
+
+
+def second_stage_calls(calls):
+    return [c for c in calls if not c.get("hasSchema")]
+
+
+def page_calls(page):
+    """page_fetch_first_stage 가 페이지 안에서 기록한 요청 목록"""
+    return page.evaluate("window.__fsCalls || []")
+
+
 def main():
     httpd = serve()
     base = "http://127.0.0.1:%d/index.html?nosplash=1" % PORT
@@ -190,7 +239,7 @@ def main():
         # ── A/B. 실제 MediaRecorder 녹음 → 받아쓰기 (모킹 응답) ──
         ctx, page, errors, calls = new_page(browser, base, key=key)
         check("A1 콘솔 오류 없음", not errors, errors[:3])
-        check("A2 버전 1.1.11", page.evaluate("HDApp.APP.version") == "1.1.11")
+        check("A2 버전 1.1.12", page.evaluate("HDApp.APP.version") == "1.1.12")
         page.evaluate("HDApp.go('record')")
         page.wait_for_timeout(300)
         ctx.grant_permissions(["microphone"])
@@ -229,6 +278,16 @@ def main():
         page.wait_for_timeout(300)
         dg = page.locator("#audioDiag").inner_text()
         check("J1 설정에 최근 음성 진단 표시", "최근 음성" in dg, dg)
+        j2 = page.evaluate("""() => {
+            const d = JSON.parse(localStorage.getItem('harudam.lastAudioDiag') || '{}');
+            const dt = new Date(d.at);
+            const p = n => (n < 10 ? '0' : '') + n;
+            const local = p(dt.getMonth() + 1) + '-' + p(dt.getDate()) + ' ' + p(dt.getHours()) + ':' + p(dt.getMinutes());
+            const utc = d.at.replace('T', ' ').slice(5, 16);
+            return {shown: document.querySelector('#audioDiag').textContent, local: local, utc: utc, tz: Intl.DateTimeFormat().resolvedOptions().timeZone};
+        }""")
+        check("J2 진단 시각이 기기 시간(KST)으로 표시(UTC 아님)",
+              j2["local"] in j2["shown"] and j2["utc"] not in j2["shown"], j2)
         ctx.close()
 
         # ── B. 진행 표시 (모델이 2.5초 늦게 답할 때) ──
@@ -338,21 +397,21 @@ def main():
               page.locator("#recHint").inner_text())
         ctx.close()
 
-        # ── D. 모델이 영영 안 답하는 상황 ──
+        # ── D. 모델이 영영 안 답하는 상황 → 1차 22초 + 2차 14초, 42초 안에 복구 ──
         ctx, page, errors, calls = new_page(browser, base, key=key)
         page_fetch_delay(page, None)
         set_audio(page, webm)
         t0 = time.time()
         page.click("#btnOrganize")
         seen = []
-        while time.time() - t0 < 34:
+        while time.time() - t0 < 47:
             st = btn(page)
             seen.append(st["text"])
             if not st["disabled"]:
                 break
             page.wait_for_timeout(400)
         took = time.time() - t0
-        check("D1 아무리 느려도 30초 안에 버튼 복구", took < 30, "%.1fs" % took)
+        check("D1 아무리 느려도 45초 안에 버튼 복구", took < 45, "%.1fs" % took)
         check("D2 그동안 진행 초가 계속 올라감", any("초" in s for s in seen[1:]), seen[:3])
         check("D3 안내 후 녹음은 그대로", "녹음은 그대로" in page.locator("#recHint").inner_text(),
               page.locator("#recHint").inner_text())
@@ -379,6 +438,46 @@ def main():
         txt = json.dumps(parts, ensure_ascii=False)
         check("I2 글 프롬프트 유지([메모] 포함)", "[메모]" in txt, txt[:100])
         check("I3 메모 글 유지", page.evaluate("document.querySelector('#memoText').value").startswith("내일 아침까지"))
+        ctx.close()
+
+        # ── K. 1차 JSON 정리가 timeout 으로 끝나도 2차 받아적기로 성공 (v1.1.11 폴백 누락) ──
+        ctx, page, errors, calls = new_page(browser, base, key=key)
+        page_fetch_first_stage(page, "hang")
+        set_audio(page, webm)
+        t0 = time.time()
+        page.click("#btnOrganize")
+        page.wait_for_function("() => !document.querySelector('#btnOrganize').disabled", timeout=60000)
+        took = time.time() - t0
+        memo = page.evaluate("document.querySelector('#memoText').value")
+        st = btn(page)
+        toast = page.locator("#toast").inner_text()
+        fs, ss = first_stage_calls(page_calls(page)), second_stage_calls(page_calls(page))
+        diag = page.evaluate("JSON.parse(localStorage.getItem('harudam.lastAudioDiag') || '{}')")
+        check("K1 1차가 timeout 인데도 받아쓴 글이 메모에 채워짐", memo.startswith("내일 아침까지 거래처에"), memo)
+        check("K2 결과 카드(기본 정리) · 버튼 복구", page.locator("#organizeResult .res-card").count() == 1
+              and st["text"] == "✨ AI 정리하기", st)
+        check("K3 1차(JSON) 요청 있었고, 2차는 스키마 없이 오디오와 함께 갔음",
+              len(fs) >= 1 and len(ss) >= 1
+              and any("inlineData" in p for p in ss[-1]["parts"]), (len(fs), len(ss)))
+        check("K4 진단에 AI 받아쓰기로 기록", diag.get("mode") == "transcribe", diag)
+        check("K5 1차 한도(22초)를 기다린 뒤 45초 안에 끝남", 20 < took < 45, "%.1fs" % took)
+        check("K6 실패 안내(toast)로 끝나지 않음", "직접 적어" not in toast, toast)
+        ctx.close()
+
+        # ── L. 1차가 429 로 막혀도 2차 받아적기로 성공 ──
+        ctx, page, errors, calls = new_page(browser, base, key=key)
+        page_fetch_first_stage(page, "busy")
+        set_audio(page, webm)
+        t0 = time.time()
+        page.click("#btnOrganize")
+        page.wait_for_function("() => !document.querySelector('#btnOrganize').disabled", timeout=30000)
+        took = time.time() - t0
+        memo = page.evaluate("document.querySelector('#memoText').value")
+        check("L1 429 후에도 받아쓴 글이 메모에 채워짐", memo.startswith("내일 아침까지 거래처에"), memo)
+        ss = second_stage_calls(page_calls(page))
+        check("L2 2차 받아적기 요청이 오디오와 함께 나감",
+              bool(ss) and any("inlineData" in p for p in ss[-1]["parts"]), len(ss))
+        check("L3 10초 안에 끝남", took < 10, "%.1fs" % took)
         ctx.close()
 
         browser.close()
