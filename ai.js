@@ -349,7 +349,7 @@
             res = got2.res;
             txt = got2.txt;
           } catch (e2) {
-            if (e2 && e2.message === 'timeout') { timedOut = true; continue; }
+            if (e2 && e2.message === 'timeout') { timedOut = true; only5xx = false; continue; }
             throw new Error(NET_MSG);
           }
         }
@@ -375,6 +375,7 @@
       if (opts.audio && res.status === 400 &&
           /audio|inline|media|modality|mime|not supported|unsupported|invalid argument/i.test(msg)) {
         gone = { status: res.status, txt: txt };
+        only5xx = false;
         continue;
       }
       throw new Error(apiError(res.status, txt));
