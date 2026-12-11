@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""하루담 v1.1.9 — Google Play 인앱결제(billing.js) 로컬 검사
+"""하루담 v1.1.10 — Google Play 인앱결제(billing.js) 로컬 검사
 
 - 웹 모드(?channel 없음): 계좌이체·이용권 코드 흐름이 그대로인지
 - 플레이 앱 모드(?channel=play, 결제 API 없는 환경): 요금제·안내·게이트
@@ -140,7 +140,7 @@ def main():
         # ── 1. 웹 모드: 계좌이체·이용권 코드 그대로 ──
         ctx, page, errors = new_page(browser, base)
         check("웹: 콘솔 오류 없음", not errors, errors[:3])
-        check("웹: 버전 표시 1.1.9", page.evaluate("HDApp.APP.version") == "1.1.9")
+        check("웹: 버전 표시 1.1.10", page.evaluate("HDApp.APP.version") == "1.1.10")
         check("웹: 플레이 모드 아님", page.evaluate("HDApp.play") is False)
         check("웹: 무료 회원(AI 5회)", page.evaluate("HDApp.isPremium()") is False)
         check("웹: 요금제 카드 3개(data-plan)", page.locator("#planList [data-plan]").count() == 3,

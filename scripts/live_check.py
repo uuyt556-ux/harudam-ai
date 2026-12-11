@@ -7,7 +7,7 @@ with sync_playwright() as pw:
     b=pw.chromium.launch(executable_path=t.CHROME,args=["--no-sandbox"])
     ctx,page,errors=t.new_page(b, BASE+"?channel=play&nosplash=1", mock=True)
     t.check("라이브 플레이: 콘솔 오류 없음", not errors, errors[:3])
-    t.check("라이브 플레이: 버전 1.1.9", page.evaluate("HDApp.APP.version")=="1.1.9")
+    t.check("라이브 플레이: 버전 1.1.10", page.evaluate("HDApp.APP.version")== "1.1.10")
     page.evaluate("HDApp.go('settings')"); page.wait_for_timeout(700)
     t.check("라이브 플레이: 상품 카드 3종", page.locator("#planList [data-sku]").count()==3)
     t.check("라이브 플레이: 7일 무료 체험 문구", "7일 무료 체험" in page.locator('#planList [data-sku="harudam_pass_monthly"]').inner_text())

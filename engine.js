@@ -476,9 +476,33 @@
     '- 사용자가 하지 않은 말을 지어내지 않는다. 감정·평가도 내용에 있을 때만 쓴다.'
   ].join('\n');
 
+  /* ── Gemini 프롬프트 (녹음 파일 받아쓰기용, v1.1.10) ──
+     메모 칸이 비어 있어도 녹음 파일만으로 받아쓰고 정리한다. */
+  var PROMPT_AUDIO = [
+    '너는 한국어 음성 메모를 받아적고 정리해 주는 개인 비서 "하루담"이다.',
+    '첨부한 오디오는 사용자가 방금 녹음한 음성 메모다. 먼저 들리는 말을 한국어로 받아 적고, 그 내용을 정리한다.',
+    '아래 JSON 형식으로만 답한다. 설명 문장은 붙이지 않는다.',
+    '',
+    '규칙:',
+    '- transcript: 오디오에서 실제로 들리는 말을 받아쓴 한국어 원문. 들리지 않는 부분은 \"…\"로 표시하고 지어내지 않는다. 거의 들리지 않으면 빈 문자열.',
+    '- title: 받아쓴 내용을 한눈에 알아볼 10~28자의 제목. 명사형으로.',
+    '- summary: 핵심을 2~4문장으로 정리한 존댓말 요약. 받아쓴 내용에 있는 것만 쓴다.',
+    '- category: "work"(업무) | "idea"(아이디어) | "shopping"(쇼핑) | "daily"(일상) 중 하나.',
+    '- tags: 내용을 대표하는 한국어 키워드 3~5개.',
+    '- todos: 실제로 해야 할 일만. 없으면 빈 배열. text는 "보고서 제출하기"처럼 짧은 명사형/동사형.',
+    '  due는 오늘이 ' + '{{TODAY}}' + ' 일 때 계산한 YYYY-MM-DD 또는 null. "내일·금요일·다음 주·N월 N일"을 정확히 계산한다.',
+    '  priority는 "urgent"(오늘·내일·급함) | "normal" | "relaxed"(다음 주 이후·여유).',
+    '- points: 요약과 별개로 남길 핵심 포인트 2~4개.',
+    '- minutes: 회의록 형식의 정리 초안(마크다운, 일시·핵심 내용·할 일).',
+    '- blog: 블로그에 바로 붙일 수 있는 초안(제목 + 2~3문단, 존댓말).',
+    '- 메모 칸에 글이 함께 있으면 참고만 하고, 오디오에서 들은 말을 우선한다.',
+    '- 사용자가 하지 않은 말을 지어내지 않는다.'
+  ].join('\n');
+
   var SCHEMA = {
     type: 'OBJECT',
     properties: {
+      transcript: { type: 'STRING', nullable: true },
       title: { type: 'STRING' },
       summary: { type: 'STRING' },
       category: { type: 'STRING', enum: ['work', 'idea', 'shopping', 'daily'] },
@@ -507,6 +531,6 @@
     parseDue: parseDue, priorityOf: priorityOf, splitSentences: splitSentences,
     guessCategory: guessCategory, keywords: keywords, toTask: toTask,
     ymd: ymd, parseYmd: parseYmd, addDays: addDays, startOfDay: startOfDay, dday: dday,
-    WD_NAME: WD_NAME, PROMPT: PROMPT, SCHEMA: SCHEMA
+    WD_NAME: WD_NAME, PROMPT: PROMPT, PROMPT_AUDIO: PROMPT_AUDIO, SCHEMA: SCHEMA
   };
 })(typeof window !== 'undefined' ? window : globalThis);

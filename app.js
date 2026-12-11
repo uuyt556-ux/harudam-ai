@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  var APP = { name: '하루담', en: 'HaruDam', version: '1.1.9', contact: 'uuyt556@gmail.com' };
+  var APP = { name: '하루담', en: 'HaruDam', version: '1.1.10', contact: 'uuyt556@gmail.com' };
   var ST = window.HDStickers;
   var ENG = window.HDEngine;
   var TH = window.HDTheme;
@@ -30,7 +30,7 @@
 
   var FREE_LIMIT = 5;
   /* 예전 플레이 빌드(결제 모듈이 없는 v1.0.x)는 결제를 열 수 없으므로 잠그지 않고 그대로 무료로 둡니다.
-     → 그런 앱은 "최신 버전으로 업데이트하면 결제할 수 있어요" 안내를 보여 줍니다. 새 빌드(v1.1.9)는 영향 없음. */
+     → 그런 앱은 "최신 버전으로 업데이트하면 결제할 수 있어요" 안내를 보여 줍니다. 새 빌드(v1.1.10)는 영향 없음. */
   var PLAY_LEGACY_FREE = true;
   function playBillingReady() { return !!(window.HDBilling && window.HDBilling.supported()); }
   var K = {
@@ -343,7 +343,7 @@
   function startRecognition() {
     var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SR) {
-      $('#recHint').textContent = '이 브라우저는 실시간 받아쓰기가 안 돼요. 직접 입력해 주세요.';
+      $('#recHint').textContent = '이 브라우저는 실시간 받아쓰기가 안 돼요. 녹음 후 ✨ AI 정리를 누르면 녹음 파일을 받아 적어요.';
       return;
     }
     try {
@@ -371,10 +371,15 @@
       };
       sr.onerror = function (ev) {
         rec.listening = false;
-        if (ev && (ev.error === 'not-allowed' || ev.error === 'service-not-allowed')) {
-          $('#recHint').textContent = '마이크·음성 인식 권한이 필요해요. 브라우저 설정에서 허용해 주세요.';
-        } else if (ev && ev.error === 'network') {
-          $('#recHint').textContent = '받아쓰기는 인터넷이 필요해요. 녹음은 계속되고 있어요.';
+        var err = (ev && ev.error) || '';
+        if (err === 'not-allowed' || err === 'service-not-allowed') {
+          $('#recHint').textContent = '마이크·음성 인식 권한이 필요해요. 녹음 후 ✨ AI 정리로도 받아 적을 수 있어요.';
+        } else if (err === 'network') {
+          $('#recHint').textContent = '받아쓰기는 인터넷이 필요해요. 녹음은 계속되고 있고, ✨ AI 정리로도 받아 적을 수 있어요.';
+        } else if (err === 'audio-capture' || err === 'aborted' || err === 'no-speech') {
+          /* 안드로이드에서 녹음(MediaRecorder)과 실시간 받아쓰기가 마이크를 같이 쓰면 자주 나는 오류.
+             녹음은 계속되고, 녹음 파일을 AI가 받아적는다. */
+          $('#recHint').textContent = '녹음하고 있어요. 받아쓰기는 ✨ AI 정리로 녹음 파일에서 해 드려요.';
         }
       };
       sr.onend = function () {
@@ -484,7 +489,9 @@
       var a = $('#recAudio');
       a.src = audio.data;
       a.hidden = false;
-      $('#recHint').textContent = '녹음 완료 · ' + fmtDuration(audio.duration);
+      var more = ($('#memoText').value || '').trim() ? '' :
+        (state.apiKey ? ' · ✨ AI 정리를 누르면 받아 적어요' : ' · 설정에서 Gemini 키를 연결하면 받아 적어요');
+      $('#recHint').textContent = '녹음 완료 · ' + fmtDuration(audio.duration) + more;
     } else {
       var ed = state.editing;
       if (!ed) return;
@@ -508,47 +515,98 @@
   }
 
   /* ─────────── AI 정리 ─────────── */
+  /* AI 정리가 끝나기를 기다리는 최대 시간 — 이 시간이 지나면 무조건 버튼을 풀고 안내한다.
+     (ai.js 안에서도 모델별·전체 한도가 걸려 있지만, 화면이 절대 멈추지 않도록 한 겹 더) */
+  var AI_WAIT_TEXT = 30000;
+  var AI_WAIT_AUDIO = 50000;
+  var ORGANIZING = false;      /* 버튼을 두 번 눌러도 한 번만 돌게 */
+
+  function withTimeout(p, ms, msg) {
+    return new Promise(function (resolve, reject) {
+      var t = setTimeout(function () { reject(new Error(msg || 'timeout')); }, ms);
+      Promise.resolve(p).then(function (v) { clearTimeout(t); resolve(v); }, function (e) { clearTimeout(t); reject(e); });
+    });
+  }
+
   async function organizeMemo() {
-    var text = ($('#memoText').value || '').trim();
-    if (text.length < 5 && !rec.audio) { toast('정리할 내용을 먼저 말하거나 적어 주세요.', true); return; }
-    if (!text) text = '(음성 메모)';
+    if (ORGANIZING) return;
+    var ta = $('#memoText');
+    var text = (ta.value || '').trim();
+    var audio = rec.audio && rec.audio.data ? rec.audio : null;
+    if (text.length < 5 && !audio) { toast('정리할 내용을 먼저 말하거나 적어 주세요.', true); return; }
+
     var btn = $('#btnOrganize');
+    ORGANIZING = true;
     btn.disabled = true;
-    btn.textContent = '✨ 정리하는 중…';
-    var result, note = '';
+    btn.textContent = (!text && audio) ? '✨ 음성을 받아 적는 중…' : '✨ 정리하는 중…';
+
+    var result = null, note = '', heard = '', guide = '';
     try {
-      if (state.apiKey) {
-        if (!isPremium() && quotaLeft() <= 0) {
-          result = ENG.analyze(text);
-          note = '오늘 무료 AI 정리 ' + FREE_LIMIT + '회를 다 써서 기본 정리로 처리했어요. 이용권을 등록하면 무제한이에요.';
-        } else {
-          try {
-            var r = await window.HDGemini.organize(state.apiKey, text, todayStr());
-            result = ENG.normalizeGemini(r.data, text);
+      var canAi = !!state.apiKey && (isPremium() || quotaLeft() > 0);
+      if (canAi) {
+        try {
+          var r = await withTimeout(
+            window.HDGemini.organize(state.apiKey, text, todayStr(), audio),
+            audio ? AI_WAIT_AUDIO : AI_WAIT_TEXT
+          );
+          var data = (r && r.data) || {};
+          heard = String(data.transcript || '').replace(/\s+/g, ' ').trim();
+          if (heard && !text) { ta.value = heard; updateMemoCount(); }
+          var source = text || heard;
+          if (!source) {
+            /* 오디오는 보냈는데 받아쓴 말이 없음 — '(음성 메모)'로 규칙 정리를 돌리지 않고 안내만 */
+            guide = '녹음에서 말을 알아듣지 못했어요. 내용을 직접 적어 주세요.';
+          } else {
+            result = ENG.normalizeGemini(data, source);
             result.model = r.model;
             useQuota();
-          } catch (e) {
+          }
+        } catch (e) {
+          var msg = String((e && e.message) || '');
+          if (!text) {
+            guide = /timeout|지연/.test(msg)
+              ? '음성을 받아 적는 데 시간이 너무 걸려 멈췄어요. 다시 시도하거나 내용을 직접 적어 주세요.'
+              : '음성을 받아적지 못했어요. ' + (msg || '') + ' 내용을 직접 적거나 잠시 후 다시 시도해 주세요.';
+          } else {
             result = ENG.analyze(text);
             result.mode = 'rule';
-            note = /timeout/.test(e.message)
-              ? e.message + ' 기본 정리로 대신했어요.'
-              : 'AI 연결에 실패해 기본 정리로 처리했어요. ' + e.message;
+            note = /timeout/.test(msg)
+              ? msg + ' 기본 정리로 대신했어요.'
+              : 'AI 연결에 실패해 기본 정리로 처리했어요. ' + msg;
           }
         }
-      } else {
+      } else if (text) {
         result = ENG.analyze(text);
         result.mode = 'rule';
-        note = 'Gemini 키를 연결하면 더 정확하게 정리해요. 지금은 기본 정리로 처리했어요.';
+        note = state.apiKey
+          ? '오늘 무료 AI 정리 ' + FREE_LIMIT + '회를 다 써서 기본 정리로 처리했어요. 이용권을 등록하면 무제한이에요.'
+          : 'Gemini 키를 연결하면 더 정확하게 정리해요. 지금은 기본 정리로 처리했어요.';
+      } else {
+        guide = state.apiKey
+          ? '오늘 무료 AI 정리 ' + FREE_LIMIT + '회를 다 써서 녹음을 받아 적지 못했어요. 내용을 직접 적거나 내일 다시 시도해 주세요.'
+          : '받아쓰기가 비어 있어요. 내용을 적거나 설정에서 Gemini 키를 연결하면 녹음 파일도 AI가 바로 받아적어 정리해 드려요.';
       }
-      result.text = text;
+
+      if (!result) {
+        toast(guide || '정리할 내용이 없어요. 내용을 먼저 적어 주세요.', true, 7000);
+        if (!text) $('#recHint').textContent = '녹음은 그대로 있어요. 내용을 직접 적어도 저장할 수 있어요.';
+        return;
+      }
+
+      var finalText = text || heard;
+      result.text = finalText;
       result.note = note;
       result.createdAt = nowISO();
       result.todos.forEach(function (t) { t.added = false; });
       var added = addTodosFromResult(result);
       state.organize = result;
       renderResult(result, added);
-      toast(result.mode === 'gemini' ? 'AI가 정리했어요 ✨ 할 일 ' + added + '개를 담았어요' : '기본 정리 완료 · 할 일 ' + added + '개를 담았어요');
+      var didHear = !!heard && !text;
+      toast(result.mode === 'gemini'
+        ? (didHear ? '녹음을 받아 적고 정리했어요 ✨' : 'AI가 정리했어요 ✨') + ' 할 일 ' + added + '개를 담았어요'
+        : '기본 정리 완료 · 할 일 ' + added + '개를 담았어요');
     } finally {
+      ORGANIZING = false;
       btn.disabled = false;
       btn.textContent = '✨ AI 정리하기';
     }
@@ -3203,7 +3261,7 @@
     /* 결제 모듈이 없는 예전 앱(v1.0.x)이면 잠그지 않고 업데이트 안내만 보여 줍니다 */
     if (PLAY && PLAY_LEGACY_FREE && !playBillingReady()) {
       var legacy = $('#playPurchaseNote');
-      if (legacy) legacy.textContent = '앱을 최신 버전(v1.1.9)으로 업데이트하면 Google Play에서 프리미엄을 결제할 수 있어요. 지금은 모든 기능을 무료로 쓸 수 있어요.';
+      if (legacy) legacy.textContent = '앱을 최신 버전(v1.1.10)으로 업데이트하면 Google Play에서 프리미엄을 결제할 수 있어요. 지금은 모든 기능을 무료로 쓸 수 있어요.';
     }
     /* Play가 주는 현지 가격·무료 체험 여부를 받아 요금제 카드를 다시 그립니다 */
     if (window.HDBilling && window.HDBilling.supported()) {
@@ -3239,6 +3297,7 @@
   window.HDApp = {
     state: state, parseVoucher: parseVoucher, vCheck: vCheck, quotaLeft: quotaLeft,
     APP: APP, PLANS: PLANS, go: go, openEditor: openEditor,
+    organize: organizeMemo, rec: rec,
     openReader: openReader, reader: RD, closeReader: closeReader,
     isPremium: isPremium, openPay: openPay, openPlayPay: openPlayPay,
     playBuy: playBuy, restorePlay: restorePlay, syncPassUI: syncPassUI,
