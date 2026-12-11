@@ -508,13 +508,14 @@
       convNote(true, t0, mime, 'native', sec);
       return { inlineData: { mimeType: mime, data: parsed.b64 } };
     }
-    var rawFallback = function (note) {
+    var failNote = function (note) {
+      /* 변환에 실패하면 webm/mp4 를 그대로 보내지 않는다 — Gemini 가 읽는 형식이 아니라
+         요청만 낭비하고 실패 안내도 늦어진다. 바로 null 로 끝나고 화면이 안내한다. */
       convNote(false, t0, mime, note, sec);
-      if (nativeAudio(mime) && parsed.b64.length <= MAX_B64) return { inlineData: { mimeType: mime, data: parsed.b64 } };
       return null;
     };
     var AC = global.AudioContext || global.webkitAudioContext;
-    if (!AC) return rawFallback('no-audiocontext');
+    if (!AC) return failNote('no-audiocontext');
     var ctx = null, buffer = null;
     try {
       ctx = new AC();
@@ -526,7 +527,7 @@
     }
     if (!buffer) {
       try { ctx && ctx.close(); } catch (e2) {}
-      return rawFallback('decode-failed');
+      return failNote('decode-failed');
     }
     try {
       var dur = buffer.duration || sec || 0;
@@ -537,7 +538,7 @@
       convNote(true, t0, 'audio/wav', 'ok', dur);
       return { inlineData: { mimeType: 'audio/wav', data: wav } };
     } catch (e3) {
-      return rawFallback('wav-failed');
+      return failNote('wav-failed');
     } finally {
       try { ctx && ctx.close(); } catch (e4) {}
     }
