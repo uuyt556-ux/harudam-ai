@@ -24,7 +24,7 @@
   var TIMEOUT_TRANSCRIBE = 8000;     /* 받아적기 2차 시도 — 모델당 한도 */
   var CONVERT_LIMIT = 6000;          /* 녹음 파일 → WAV 변환 전체 한도 */
   var DECODE_LIMIT = 3500;           /* decodeAudioData 한도 — 안드로이드에서 멈추는 경우가 있다 */
-  var MAX_SEC = 300;                 /* 받아적기용 녹음 길이 상한(5분) — 메모리·요청 크기 보호 */
+  var MAX_SEC = 180;                 /* 받아적기용 녹음 길이 상한(3분) — 메모리·요청 크기 보호 */
   var BUDGET_TEST = 20000;        /* 연결 테스트 전체 대기 한도 */
   var MAX_B64 = 13 * 1024 * 1024; /* 한 요청에 넣는 오디오(base64) 상한 — Gemini 20MB 한도 여유 */
   var TIMEOUT_MSG = '응답이 지연돼 연결하지 못했어요. 잠시 후 다시 시도해 주세요. (timeout)';
@@ -602,7 +602,7 @@
       if (!part) {
         var note = lastConvert.note || '';
         if (note === 'too-long') {
-          throw new Error('5분이 넘는 녹음은 받아적기가 어려워요. 짧게 나눠 녹음해 주세요.');
+          throw new Error('3분이 넘는 녹음은 받아적기가 어려워요. 짧게 나눠 녹음해 주세요.');
         }
         if (!String(text || '').trim()) {
           throw new Error(/decode|data/.test(note)

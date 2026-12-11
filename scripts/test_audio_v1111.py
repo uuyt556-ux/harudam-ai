@@ -9,7 +9,7 @@
   E. JSON+오디오를 거절(400)하는 모델 → '받아적기만' 2차 경로로 성공
   F. thinkingConfig: 2.5/3.x 에는 켜서 보내고 2.0-flash 에는 넣지 않는다
   G. thinkingConfig 를 모르는 모델(400 Unknown name) → 필드 빼고 같은 모델 재시도
-  H. 5분 초과 녹음 → 변환 시도 없이 바로 안내
+  H. 3분 초과 녹음 → 변환 시도 없이 바로 안내
   I. 글로만 정리(기존 동작) — 오디오 안 실림, 프롬프트 유지
   J. 설정 화면에 최근 음성 진단 문구 표시
 
@@ -358,7 +358,7 @@ def main():
               page.locator("#recHint").inner_text())
         ctx.close()
 
-        # ── H. 5분 초과 녹음 ──
+        # ── H. 3분 초과 녹음 ──
         ctx, page, errors, calls = new_page(browser, base, key=key, handler=h_ok)
         set_audio(page, webm, dur=700, size=9 * 1024 * 1024)
         t0 = time.time()
@@ -366,7 +366,7 @@ def main():
         page.wait_for_function("() => !document.querySelector('#btnOrganize').disabled", timeout=15000)
         took = time.time() - t0
         toast = page.locator("#toast").inner_text()
-        check("H1 5분 초과는 바로 안내", took < 4 and "5분" in toast, "%.1fs %s" % (took, toast))
+        check("H1 3분 초과는 바로 안내", took < 4 and "3분" in toast, "%.1fs %s" % (took, toast))
         ctx.close()
 
         # ── I. 글로만 정리(기존 동작 유지) ──
