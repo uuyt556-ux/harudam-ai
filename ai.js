@@ -1,7 +1,8 @@
 /* ============================================================
    하루담 — Gemini 연결 (사용자 본인 API 키)
-   · /v1beta/models 동적 탐색(4초) + 세대별 후보 혼합(4개)
+   · /v1beta/models 동적 탐색(4초) + 세대별 후보 혼합(7개, v1.1.13)
    · 429(무료 한도) · 5xx · timeout 에서도 다음 모델로 자동 폴백
+   · 5xx(503 혼잡)는 후보를 넘길 때 0.5초 쉬고, 전부 5xx면 첫 후보로 0.7초 뒤 한 번 더 (v1.1.13)
    · 모델당 타임아웃: 목록 4초 / 연결 테스트 8초 / AI 정리 12초(녹음 파일은 9초)
    · 모든 요청은 본문을 읽는 것까지 시간 안에 끝난다 — 멈춤 없이 반드시 끝난다 (v1.1.10)
    · 메모가 비어 있고 녹음 파일이 있으면 오디오를 Gemini에 직접 넣어 음성을 받아적는다 (v1.1.10)
@@ -9,7 +10,7 @@
    · JSON 정리가 안 되는 모델이면 "받아적기만" 하는 단순 요청으로 한 번 더 시도한다 (v1.1.11)
    · 생각(thinking) 시간을 꺼서 5초 녹음에 20~40초를 기다리지 않는다 (v1.1.11)
    · 1차(JSON 정리)가 시간 초과·혼잡·JSON 실패로 끝나도 2차(받아적기)까지 반드시 간다 (v1.1.12)
-   · 실패 시 규칙 기반 정리로 즉시 대체 (v1.1.6)
+   · 실패 시 규칙 기반 정리로 즉시 대체 (v1.1.6) — 단 5xx 안내문에는 '규칙 기반' 문구를 넣지 않는다 (v1.1.13)
    ============================================================ */
 (function (global) {
   'use strict';
@@ -19,7 +20,7 @@
   var TIMEOUT_AUDIO = 12000;      /* 모델당 호출 한도 (녹음 파일 업로드 포함) — 모바일 회선에서 9초는 너무 짧다 (v1.1.12) */
   var TEST_TIMEOUT = 8000;        /* 모델당 호출 한도 (연결 테스트) */
   var DISCOVER_TIMEOUT = 4000;    /* 모델 목록 조회 — 느리면 바로 정적 후보로 */
-  var BUDGET_ORGANIZE = 25000;    /* AI 정리 전체 대기 한도 (후보 4개를 다 돌아도 이 시간 안) */
+  var BUDGET_ORGANIZE = 25000;    /* AI 정리 전체 대기 한도 (후보 7개를 다 돌아도 이 시간 안) */
   var BUDGET_ORGANIZE_AUDIO = 22000; /* 1차 녹음 받아쓰기(JSON 정리) 전체 한도 — 모델 2개는 돌 수 있게 (v1.1.12) */
   var BUDGET_TRANSCRIBE = 14000;     /* 받아적기만 하는 2차 시도 전체 한도 (v1.1.12) */
   var TIMEOUT_TRANSCRIBE = 10000;    /* 받아적기 2차 시도 — 모델당 한도 (v1.1.12) */
@@ -30,7 +31,7 @@
   var MAX_B64 = 13 * 1024 * 1024; /* 한 요청에 넣는 오디오(base64) 상한 — Gemini 20MB 한도 여유 */
   var TIMEOUT_MSG = '응답이 지연돼 연결하지 못했어요. 잠시 후 다시 시도해 주세요. (timeout)';
   var NET_MSG = '인터넷 연결을 확인해 주세요. 네트워크 상태를 확인하고 다시 시도해 주세요.';
-  var MAX_TRY = 4;
+  var MAX_TRY = 7;               /* 503·429가 여러 모델에 겹쳐도 살아 있는 모델을 만나도록 후보를 넓힌다 (v1.1.13) */
   var CACHE_KEY = 'harudam.models';
   var GOOD_KEY = 'harudam.modelGood';
   var TTL = 6 * 60 * 60 * 1000;
@@ -173,6 +174,9 @@
   }
 
   /* 시간 한도를 둔 대기 — 끝나지 않으면 null 로 넘어간다(멈춤 방지) */
+  /* 잠깐 쉬기 — 5xx(서버 혼잡)가 가라앉을 시간을 준다 (v1.1.13) */
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, Math.max(0, ms || 0)); }); }
+
   function withLimit(p, ms) {
     return new Promise(function (resolve) {
       var done = false;
@@ -213,7 +217,7 @@
      무료 키는 모델마다 한도가 따로 잡혀 있고 3.x 계열은 무료 한도가 0이거나
      매우 낮아 429·응답 지연이 잦다. 모바일에서 1~2초 안에 답을 받으려면
      빠르고 무료 한도가 넉넉한 모델을 앞에 둬야 한다.
-     → 후보 4개를 이 순서로 고른다.
+     → 후보 7개를 이 순서로 고른다 (v1.1.13 — 예전 4개).
        1) 이전에 성공한 모델(goodId)  2) gemini-2.5-flash-lite
        3) gemini-2.0-flash  4) 최신 3.x flash 1개  5) gemini-flash-latest */
   async function candidates(key) {
@@ -289,7 +293,7 @@
     if (status === 400 && /API key not valid|API_KEY_INVALID|invalid api key/i.test(msg)) return 'API 키가 올바르지 않아요. AI Studio에서 키를 다시 확인해 주세요.';
     if (status === 403) return '이 API 키로는 호출 권한이 없어요. (403) ' + msg;
     if (status === 429) return '오늘 무료 호출 한도를 넘었어요. 잠시 후 다시 시도해 주세요. (429)';
-    if (status >= 500) return 'Gemini 서버가 잠시 응답하지 않아요. 규칙 기반 정리로 대신했어요. (' + status + ')';
+    if (status >= 500) return 'AI 서버가 잠시 혼잡해 응답하지 않아요. 잠시 후 다시 시도해 주세요. (' + status + ')';
     return msg || ('Gemini 오류 (' + status + ')');
   }
 
@@ -307,6 +311,7 @@
     var deadline = opts.deadline || 0;
     var busy = null, gone = null, timedOut = false;
     var list = models || [];
+    var saw5xx = false, only5xx = true;   /* 후보 전부가 5xx(서버 혼잡)로만 막혔는지 (v1.1.13) */
     for (var i = 0; i < list.length; i++) {
       var model = list[i];
       var ms = perModel;
@@ -327,6 +332,7 @@
         if (e && e.message === 'timeout') {
           /* 응답 지연 — 마지막 후보가 아니면 다음 모델로 넘어간다 */
           timedOut = true;
+          only5xx = false;
           continue;
         }
         /* 오프라인·네트워크 단절: 다른 모델을 시도해도 같으므로 바로 알린다 */
@@ -353,8 +359,18 @@
         return { model: model, text: txt };
       }
       var msg = errText(txt);
-      if (modelBusy(res.status, msg)) { busy = { status: res.status, txt: txt }; continue; }
-      if (modelGone(res.status, msg)) { gone = { status: res.status, txt: txt }; continue; }
+      if (modelBusy(res.status, msg)) {
+        busy = { status: res.status, txt: txt };
+        if (res.status >= 500) {
+          /* 503 같은 서버 혼잡은 몇 초 안에 풀린다 — 다음 모델로 넘어가기 전에 잠깐 쉰다 (v1.1.13) */
+          saw5xx = true;
+          if (!deadline || deadline - Date.now() >= 2500) await sleep(500);
+        } else {
+          only5xx = false;
+        }
+        continue;
+      }
+      if (modelGone(res.status, msg)) { gone = { status: res.status, txt: txt }; only5xx = false; continue; }
       /* 오디오를 못 읽는 모델(400: audio/inline 미지원) → 다음 모델로 */
       if (opts.audio && res.status === 400 &&
           /audio|inline|media|modality|mime|not supported|unsupported|invalid argument/i.test(msg)) {
@@ -362,6 +378,31 @@
         continue;
       }
       throw new Error(apiError(res.status, txt));
+    }
+    /* 후보가 전부 5xx(503 등)로 막혔고 시간이 남아 있으면, 첫 후보로 한 번만 더.
+       503은 같은 모델이 몇 초 뒤에는 받아 주는 경우가 많다 (v1.1.13) */
+    if (saw5xx && only5xx && busy && list.length && (!deadline || deadline - Date.now() >= 4500)) {
+      await sleep(700);
+      var ms2 = perModel;
+      if (deadline) {
+        var left2 = deadline - Date.now();
+        if (left2 > 300 && left2 < ms2) ms2 = left2;
+      }
+      if (ms2 > 300) {
+        try {
+          var retry = await fetchWithTimeout(BASE + '/models/' + encodeURIComponent(list[0]) + ':generateContent?key=' + encodeURIComponent(key), {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(withThinking(body, list[0]))
+          }, ms2);
+          if (retry.res.ok) {
+            gset(GOOD_KEY, { fp: fp(key), id: list[0], t: Date.now() });
+            return { model: list[0], text: retry.txt };
+          }
+          if (modelBusy(retry.res.status, errText(retry.txt))) busy = { status: retry.res.status, txt: retry.txt };
+        } catch (e3) {
+          if (e3 && e3.message === 'timeout') timedOut = true;
+          else throw new Error(NET_MSG);
+        }
+      }
     }
     /* 모두 실패 — 실제 원인에 맞는 안내 (한도/혼잡 → 지연 → 모델 없음) */
     if (busy) throw new Error(apiError(busy.status, busy.txt));
@@ -700,7 +741,7 @@
     throw new Error('이 키로 쓸 수 있는 Gemini 모델을 찾지 못했어요. AI Studio에서 새 키를 만들어 주세요.');
   }
 
-  /* 연결 테스트: 후보 4개를 끝까지 시도해 1개라도 되면 연결됨 */
+  /* 연결 테스트: 후보 전부를 끝까지 시도해 1개라도 되면 연결됨 */
   async function test(key) {
     if (!key || key.length < 20) throw new Error('API 키를 먼저 입력해 주세요.');
     var c = await candidates(key);

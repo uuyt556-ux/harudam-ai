@@ -15,6 +15,11 @@
   K. 1차 JSON 정리가 timeout 으로 끝나도 organize() 가 끝나지 않고 2차 받아적기로 성공한다
      (v1.1.11 의 폴백 누락 회귀 검사)
   L. 1차가 429(무료 한도)로 막혀도 2차 받아적기로 성공한다
+  M. MAX_TRY 7 · candidates() 후보가 7개까지 나온다 (v1.1.13)
+  N. 앞 4개 모델이 503 → 5번째 모델로 organize() 성공 (503 우회, v1.1.13)
+  O. test() 가 전부 503 이면 안내문에 '규칙 기반 정리로 대신했어요' 가 없다 (v1.1.13)
+  P. 오디오만 503 실패 → 혼잡 안내 + 녹음 보관 안내, '규칙 기반' 문구 없음 (v1.1.13)
+  Q. 글 정리 503 실패 → 기본 정리 note 가 반복 없이 '기본 정리로 대신했어요' 한 번 (v1.1.13)
 
 실행:
   LD_LIBRARY_PATH=/workspace/work/pw-libs/usr/lib/x86_64-linux-gnu \
@@ -239,7 +244,7 @@ def main():
         # ── A/B. 실제 MediaRecorder 녹음 → 받아쓰기 (모킹 응답) ──
         ctx, page, errors, calls = new_page(browser, base, key=key)
         check("A1 콘솔 오류 없음", not errors, errors[:3])
-        check("A2 버전 1.1.12", page.evaluate("HDApp.APP.version") == "1.1.12")
+        check("A2 버전 1.1.13", page.evaluate("HDApp.APP.version") == "1.1.13")
         page.evaluate("HDApp.go('record')")
         page.wait_for_timeout(300)
         ctx.grant_permissions(["microphone"])
@@ -478,6 +483,86 @@ def main():
         check("L2 2차 받아적기 요청이 오디오와 함께 나감",
               bool(ss) and any("inlineData" in p for p in ss[-1]["parts"]), len(ss))
         check("L3 10초 안에 끝남", took < 10, "%.1fs" % took)
+        ctx.close()
+
+        # ── M. MAX_TRY 7 · candidates() 후보 7개 (v1.1.13) ──
+        ctx, page, errors, calls = new_page(browser, base, key=key, handler=h_ok)
+        cand = page.evaluate("""async k => {
+            const c = await HDGemini.candidates(k);
+            return {max: HDGemini.MAX_TRY, len: (c.list || []).length, all: (c.all || []).length,
+                    list: c.list || [], pro: (c.list || []).filter(x => /pro/.test(x)).length};
+        }""", key)
+        check("M1 MAX_TRY 가 7 이상", cand["max"] >= 7, cand.get("max"))
+        check("M2 candidates() 후보가 7개까지 나온다", cand["len"] >= 7, cand.get("list"))
+        check("M3 후보에 pro 모델 없음", cand["pro"] == 0, cand.get("pro"))
+        ctx.close()
+
+        # ── N. 앞 4개 모델 503 → 5번째 모델로 성공 (v1.1.13) ──
+        n5 = {"n": 0}
+
+        def h_503_then_ok(route, u, body, calls):
+            n5["n"] += 1
+            if n5["n"] <= 4:
+                route.fulfill(status=503, content_type="application/json", body=json.dumps(
+                    {"error": {"message": "The model is currently experiencing high demand. Please try again later."}}))
+                return
+            route.fulfill(status=200, content_type="application/json", body=json.dumps(envelope(AI_JSON)))
+
+        ctx, page, errors, calls = new_page(browser, base, key=key, handler=h_503_then_ok)
+        set_audio(page, webm)
+        t0 = time.time()
+        page.click("#btnOrganize")
+        page.wait_for_function("() => !document.querySelector('#btnOrganize').disabled", timeout=40000)
+        took = time.time() - t0
+        diag = page.evaluate("JSON.parse(localStorage.getItem('harudam.lastAudioDiag') || '{}')")
+        toast = page.locator("#toast").inner_text()
+        check("N1 503 4번 뒤에도 결과 카드(성공)", page.locator("#organizeResult .res-card").count() == 1, n5)
+        check("N2 5번째 후보로 성공(받아쓰기 2차로 가지 않음)", n5["n"] == 5 and diag.get("mode") == "organize",
+              (n5["n"], diag.get("mode")))
+        check("N3 오류 안내(toast)로 끝나지 않음", "직접 적어" not in toast, toast)
+        check("N4 15초 안에 끝남(503 대기 포함)", took < 15, "%.1fs" % took)
+        ctx.close()
+
+        # ── O. test() 전부 503 → 안내문에 '규칙 기반' 없음 (v1.1.13) ──
+        def h_all503(route, u, body, calls):
+            route.fulfill(status=503, content_type="application/json", body=json.dumps(
+                {"error": {"message": "The model is overloaded. Please try again later."}}))
+
+        ctx, page, errors, calls = new_page(browser, base, key=key, handler=h_all503)
+        msg = page.evaluate("""async k => {
+            try { await HDGemini.test(k); return 'NO-ERROR'; } catch (e) { return String(e.message || e); }
+        }""", key)
+        check("O1 연결 테스트 503 안내에 '규칙 기반 정리로 대신했어요' 없음",
+              "규칙 기반 정리로 대신했어요" not in msg, msg)
+        check("O2 503 안내가 혼잡·다시 시도 문구", "혼잡" in msg and "다시 시도" in msg and "503" in msg, msg)
+        ctx.close()
+
+        # ── P. 오디오만 503 실패 → 혼잡 안내(녹음 보관) (v1.1.13) ──
+        ctx, page, errors, calls = new_page(browser, base, key=key, handler=h_all503)
+        set_audio(page, webm)
+        t0 = time.time()
+        page.click("#btnOrganize")
+        page.wait_for_function("() => !document.querySelector('#btnOrganize').disabled", timeout=60000)
+        took = time.time() - t0
+        toast = page.locator("#toast").inner_text()
+        hint = page.locator("#recHint").inner_text()
+        check("P1 오디오만 503 실패 → 혼잡 안내", "혼잡" in toast, toast)
+        check("P2 안내에 '규칙 기반 정리로 대신했어요' 없음",
+              "규칙 기반" not in toast and "규칙 기반" not in hint, (toast, hint))
+        check("P3 녹음 보관·키보드 마이크 안내", "녹음은 그대로" in toast and "키보드 마이크" in toast, toast)
+        check("P4 40초 안에 안내하고 버튼 복구", took < 40 and btn(page)["text"] == "✨ AI 정리하기",
+              "%.1fs %s" % (took, btn(page)))
+        ctx.close()
+
+        # ── Q. 글 정리 503 실패 → 기본 정리 note 문구 (v1.1.13) ──
+        ctx, page, errors, calls = new_page(browser, base, key=key, handler=h_all503)
+        page.fill("#memoText", "내일 아침까지 거래처에 견적서 보내고 저녁에 정산 확인")
+        page.click("#btnOrganize")
+        page.wait_for_function("() => !document.querySelector('#btnOrganize').disabled", timeout=40000)
+        note = page.locator("#organizeResult .res-card p.fine").first.inner_text()
+        check("Q1 결과 카드(기본 정리)", page.locator("#organizeResult .res-card").count() == 1)
+        check("Q2 note 에 '기본 정리로 대신했어요' 한 번", note.count("기본 정리로 대신했어요") == 1, note)
+        check("Q3 note 에 '규칙 기반' 없음", "규칙 기반" not in note, note)
         ctx.close()
 
         browser.close()

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""하루담 v1.1.12 — 핵심 기능 스모크(메모·할 일·다이어리·설정) 웹 모드
+"""하루담 v1.1.13 — 핵심 기능 스모크(메모·할 일·다이어리·설정) 웹 모드
 
 billing.js 를 붙인 뒤 기존 기능이 그대로 동작하는지 최소 확인.
   LD_LIBRARY_PATH=/workspace/work/pw-libs/usr/lib/x86_64-linux-gnu python3 scripts/smoke_core.py
@@ -76,7 +76,7 @@ def main():
         # 설정
         page.evaluate("HDApp.go('settings')")
         page.wait_for_timeout(400)
-        check("설정에 버전 1.1.12", page.locator("#appVersion").inner_text() == "1.1.12")
+        check("설정에 버전 1.1.13", page.locator("#appVersion").inner_text() == "1.1.13")
         check("설정에 이용권 카드", page.locator("#planList .plan").count() == 3)
         # 새로고침 후 데이터 유지
         page.reload(wait_until="load")

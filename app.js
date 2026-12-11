@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  var APP = { name: '하루담', en: 'HaruDam', version: '1.1.12', contact: 'uuyt556@gmail.com' };
+  var APP = { name: '하루담', en: 'HaruDam', version: '1.1.13', contact: 'uuyt556@gmail.com' };
   var ST = window.HDStickers;
   var ENG = window.HDEngine;
   var TH = window.HDTheme;
@@ -666,15 +666,20 @@
             });
           }
           if (!text) {
-            guide = /timeout|지연/.test(msg)
-              ? '음성을 받아 적는 데 시간이 너무 걸려 멈췄어요. 다시 시도하거나 내용을 직접 적어 주세요.'
-              : '음성을 받아적지 못했어요. ' + (msg || '') + ' 내용을 직접 적거나 잠시 후 다시 시도해 주세요.';
+            /* 오디오만 실패 — 503·429처럼 잠시 뒤 풀리는 혼잡은 '규칙 정리' 안내를 붙이지 않고 다시 누르게 한다 (v1.1.13) */
+            if (/503|혼잡|한도|429/.test(msg)) {
+              guide = 'AI 서버가 잠시 혼잡해요. 녹음은 그대로 저장돼 있으니 잠시 후 다시 누르시거나, 메모 칸에서 키보드 마이크로 말씀해 적어 주세요.';
+            } else {
+              guide = /timeout|지연/.test(msg)
+                ? '음성을 받아 적는 데 시간이 너무 걸려 멈췄어요. 다시 시도하거나 내용을 직접 적어 주세요.'
+                : '음성을 받아적지 못했어요. ' + (msg || '') + ' 내용을 직접 적거나 잠시 후 다시 시도해 주세요.';
+            }
           } else {
             result = ENG.analyze(text);
             result.mode = 'rule';
             note = /timeout/.test(msg)
               ? msg + ' 기본 정리로 대신했어요.'
-              : 'AI 연결에 실패해 기본 정리로 처리했어요. ' + msg;
+              : 'AI 연결이 원활하지 않아 기본 정리로 대신했어요. (' + msg + ')';
           }
         }
       } else if (text) {
