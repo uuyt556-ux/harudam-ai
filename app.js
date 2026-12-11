@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  var APP = { name: '하루담', en: 'HaruDam', version: '1.1.10', contact: 'uuyt556@gmail.com' };
+  var APP = { name: '하루담', en: 'HaruDam', version: '1.1.11', contact: 'uuyt556@gmail.com' };
   var ST = window.HDStickers;
   var ENG = window.HDEngine;
   var TH = window.HDTheme;
@@ -433,6 +433,19 @@
     mr.onstop = async function () {
       var type = mr.mimeType || mime || 'audio/webm';
       var blob = new Blob(rec.chunks, { type: type });
+      /* 안드로이드에서 가끔 마지막 조각이 비어 0바이트가 되는 경우가 있다 — 그대로 두면
+         'AI 정리'가 이유 없이 실패하므로 바로 알린다 (v1.1.11) */
+      if (!blob.size) {
+        try { stream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) {}
+        rec.active = false; rec.mr = null; rec.stream = null;
+        if (kind === 'memo') {
+          $('#recState').innerHTML = '<i class="dot"></i> 대기 중';
+          $('#recTimer').textContent = '00:00';
+          $('#recHint').textContent = '녹음이 저장되지 않았어요 · 다시 녹음해 주세요.';
+        }
+        toast('녹음이 저장되지 않았어요. 다시 한 번 녹음해 주세요.', true, 6000);
+        return;
+      }
       rec.audio = { data: await blobToDataURL(blob), mime: type, duration: Math.round((Date.now() - rec.startedAt) / 1000), size: blob.size };
       // stream 정리
       try { stream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) {}
@@ -518,14 +531,36 @@
   /* AI 정리가 끝나기를 기다리는 최대 시간 — 이 시간이 지나면 무조건 버튼을 풀고 안내한다.
      (ai.js 안에서도 모델별·전체 한도가 걸려 있지만, 화면이 절대 멈추지 않도록 한 겹 더) */
   var AI_WAIT_TEXT = 30000;
-  var AI_WAIT_AUDIO = 50000;
+  var AI_WAIT_AUDIO = 28000;
   var ORGANIZING = false;      /* 버튼을 두 번 눌러도 한 번만 돌게 */
+  var lastAudioDiag = null;    /* 최근 음성 받아쓰기 진단 — 설정 화면에 보여 준다 */
 
   function withTimeout(p, ms, msg) {
     return new Promise(function (resolve, reject) {
       var t = setTimeout(function () { reject(new Error(msg || 'timeout')); }, ms);
       Promise.resolve(p).then(function (v) { clearTimeout(t); resolve(v); }, function (e) { clearTimeout(t); reject(e); });
     });
+  }
+
+  var diagLoaded = false;
+  function diagSave(d) {
+    lastAudioDiag = d;
+    try { localStorage.setItem('harudam.lastAudioDiag', JSON.stringify(d)); } catch (e) {}
+  }
+  function diagLoad() {
+    if (diagLoaded) return lastAudioDiag;
+    diagLoaded = true;
+    try { var v = localStorage.getItem('harudam.lastAudioDiag'); if (v) lastAudioDiag = JSON.parse(v); } catch (e) {}
+    return lastAudioDiag;
+  }
+  function diagText(d) {
+    if (!d) return '';
+    var t = String(d.at || '').replace('T', ' ').slice(5, 16);
+    var sec = '녹음 ' + (d.sec || 0) + '초';
+    var conv = '변환 ' + (d.conv === 'ok' ? '정상' : (d.conv || '실패')) + (d.convMs ? '(' + d.convMs + 'ms)' : '');
+    var res = d.err ? '실패: ' + d.err : ((d.mode === 'transcribe' ? 'AI 받아쓰기(기본 정리)' : 'AI 정리') +
+      ' · ' + (d.model || '') + ' · ' + Math.round((d.totalMs || 0) / 1000) + '초');
+    return '최근 음성 받아쓰기(' + t + ') — ' + sec + ' · ' + conv + ' · ' + res;
   }
 
   async function organizeMemo() {
@@ -538,7 +573,23 @@
     var btn = $('#btnOrganize');
     ORGANIZING = true;
     btn.disabled = true;
-    btn.textContent = (!text && audio) ? '✨ 음성을 받아 적는 중…' : '✨ 정리하는 중…';
+    var baseLabel = (!text && audio) ? '✨ 음성을 받아 적는 중…' : '✨ 정리하는 중…';
+    btn.textContent = baseLabel;
+    var t0 = Date.now();
+
+    /* 진행 표시 — 몇 초 지났는지 계속 보여 주어 '멈춘 것처럼' 보이지 않게 한다 (v1.1.11) */
+    var stage = '';
+    var tick = setInterval(function () {
+      var sec = Math.round((Date.now() - t0) / 1000);
+      var s = (stage === 'transcribe' ? '✨ 받아 적는 중… ' : baseLabel + ' ') + sec + '초';
+      if (btn.textContent !== s) btn.textContent = s;
+    }, 500);
+    var onEv = function (ev) {
+      if (!ev) return;
+      if (ev.stage === 'transcribe') stage = 'transcribe';
+      else if (ev.stage === 'convert' || ev.stage === 'organize') stage = 'slow';
+    };
+    if (window.HDGemini && window.HDGemini.onEvent) window.HDGemini.onEvent(onEv);
 
     var result = null, note = '', heard = '', guide = '';
     try {
@@ -558,13 +609,48 @@
           if (!source) {
             /* 오디오는 보냈는데 받아쓴 말이 없음 — '(음성 메모)'로 규칙 정리를 돌리지 않고 안내만 */
             guide = '녹음에서 말을 알아듣지 못했어요. 내용을 직접 적어 주세요.';
+          } else if (r && r.transcriptOnly) {
+            /* 받아적기만 성공 → 정리는 기기에서 규칙으로 마무리 */
+            result = ENG.analyze(source);
+            result.mode = 'rule';
+            result.model = r.model || '';
+            note = 'AI가 녹음을 받아 적었어요. 정리는 기본 정리로 담았어요.';
+            useQuota();
           } else {
             result = ENG.normalizeGemini(data, source);
             result.model = r.model;
             useQuota();
           }
+          if (audio) {
+            var cv = window.HDGemini.lastConvert ? window.HDGemini.lastConvert() : null;
+            diagSave({
+              at: new Date().toISOString(),
+              sec: audio.duration || 0,
+              mime: audio.mime || '',
+              conv: cv ? (cv.ok ? 'ok' : cv.note) : '',
+              convMs: cv ? cv.ms : 0,
+              totalMs: Date.now() - t0,
+              model: (r && r.model) || '',
+              mode: r && r.transcriptOnly ? 'transcribe' : 'organize',
+              err: ''
+            });
+          }
         } catch (e) {
           var msg = String((e && e.message) || '');
+          if (audio) {
+            var cv2 = window.HDGemini.lastConvert ? window.HDGemini.lastConvert() : null;
+            diagSave({
+              at: new Date().toISOString(),
+              sec: audio.duration || 0,
+              mime: audio.mime || '',
+              conv: cv2 ? (cv2.ok ? 'ok' : cv2.note) : '',
+              convMs: cv2 ? cv2.ms : 0,
+              totalMs: Date.now() - t0,
+              model: '',
+              mode: 'fail',
+              err: msg
+            });
+          }
           if (!text) {
             guide = /timeout|지연/.test(msg)
               ? '음성을 받아 적는 데 시간이 너무 걸려 멈췄어요. 다시 시도하거나 내용을 직접 적어 주세요.'
@@ -591,7 +677,7 @@
 
       if (!result) {
         toast(guide || '정리할 내용이 없어요. 내용을 먼저 적어 주세요.', true, 7000);
-        if (!text) $('#recHint').textContent = '녹음은 그대로 있어요. 내용을 직접 적어도 저장할 수 있어요.';
+        if (!text) $('#recHint').textContent = '녹음은 그대로 있어요. 다시 ✨ AI 정리를 누르거나 내용을 직접 적어 저장해도 돼요.';
         return;
       }
 
@@ -606,8 +692,9 @@
       var didHear = !!heard && !text;
       toast(result.mode === 'gemini'
         ? (didHear ? '녹음을 받아 적고 정리했어요 ✨' : 'AI가 정리했어요 ✨') + ' 할 일 ' + added + '개를 담았어요'
-        : '기본 정리 완료 · 할 일 ' + added + '개를 담았어요');
+        : (note && /받아 적었|받아적었/.test(note) ? '녹음을 받아 적었어요 ✨' : '기본 정리 완료 · 할 일 ' + added + '개를 담았어요'));
     } finally {
+      clearInterval(tick);
       ORGANIZING = false;
       btn.disabled = false;
       btn.textContent = '✨ AI 정리하기';
@@ -2647,6 +2734,12 @@
     var k = state.apiKey;
     $('#apiKey').value = k;
     setKeyStatus(k ? '저장된 키로 연결돼 있어요. (끝 6자리 …' + k.slice(-6) + ')' : '아직 연결하지 않았어요.', k ? 'ok' : '');
+    var dg = $('#audioDiag');
+    if (dg) {
+      var d = diagLoad();
+      dg.textContent = d ? diagText(d) : '아직 녹음 받아쓰기 기록이 없어요.';
+      dg.className = 'key-status' + (d && d.err ? ' err' : (d ? ' ok' : ''));
+    }
     syncPassUI();
   }
   function setKeyStatus(msg, cls) {

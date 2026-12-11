@@ -2,9 +2,12 @@
    하루담 — Gemini 연결 (사용자 본인 API 키)
    · /v1beta/models 동적 탐색(4초) + 세대별 후보 혼합(4개)
    · 429(무료 한도) · 5xx · timeout 에서도 다음 모델로 자동 폴백
-   · 모델당 타임아웃: 목록 4초 / 연결 테스트 8초 / AI 정리 12초(녹음 파일은 25초)
+   · 모델당 타임아웃: 목록 4초 / 연결 테스트 8초 / AI 정리 12초(녹음 파일은 9초)
    · 모든 요청은 본문을 읽는 것까지 시간 안에 끝난다 — 멈춤 없이 반드시 끝난다 (v1.1.10)
    · 메모가 비어 있고 녹음 파일이 있으면 오디오를 Gemini에 직접 넣어 음성을 받아적는다 (v1.1.10)
+   · 녹음 파일 변환(디코딩·샘플링)도 시간 한도를 둔다 — 기기에서 멈춰도 6초 안에 포기한다 (v1.1.11)
+   · JSON 정리가 안 되는 모델이면 "받아적기만" 하는 단순 요청으로 한 번 더 시도한다 (v1.1.11)
+   · 생각(thinking) 시간을 꺼서 5초 녹음에 20~40초를 기다리지 않는다 (v1.1.11)
    · 실패 시 규칙 기반 정리로 즉시 대체 (v1.1.6)
    ============================================================ */
 (function (global) {
@@ -12,11 +15,16 @@
 
   var BASE = 'https://generativelanguage.googleapis.com/v1beta';
   var TIMEOUT = 12000;            /* 모델당 호출 한도 (AI 정리) */
-  var TIMEOUT_AUDIO = 25000;      /* 모델당 호출 한도 (녹음 파일 업로드 포함) */
+  var TIMEOUT_AUDIO = 9000;       /* 모델당 호출 한도 (녹음 파일 업로드 포함) */
   var TEST_TIMEOUT = 8000;        /* 모델당 호출 한도 (연결 테스트) */
   var DISCOVER_TIMEOUT = 4000;    /* 모델 목록 조회 — 느리면 바로 정적 후보로 */
   var BUDGET_ORGANIZE = 25000;    /* AI 정리 전체 대기 한도 (후보 4개를 다 돌아도 이 시간 안) */
-  var BUDGET_ORGANIZE_AUDIO = 45000; /* 녹음 파일 받아쓰기 포함 전체 한도 */
+  var BUDGET_ORGANIZE_AUDIO = 11500; /* 녹음 파일 받아쓰기(JSON 정리) 전체 한도 */
+  var BUDGET_TRANSCRIBE = 9000;      /* 받아적기만 하는 2차 시도 전체 한도 */
+  var TIMEOUT_TRANSCRIBE = 8000;     /* 받아적기 2차 시도 — 모델당 한도 */
+  var CONVERT_LIMIT = 6000;          /* 녹음 파일 → WAV 변환 전체 한도 */
+  var DECODE_LIMIT = 3500;           /* decodeAudioData 한도 — 안드로이드에서 멈추는 경우가 있다 */
+  var MAX_SEC = 300;                 /* 받아적기용 녹음 길이 상한(5분) — 메모리·요청 크기 보호 */
   var BUDGET_TEST = 20000;        /* 연결 테스트 전체 대기 한도 */
   var MAX_B64 = 13 * 1024 * 1024; /* 한 요청에 넣는 오디오(base64) 상한 — Gemini 20MB 한도 여유 */
   var TIMEOUT_MSG = '응답이 지연돼 연결하지 못했어요. 잠시 후 다시 시도해 주세요. (timeout)';
@@ -70,7 +78,7 @@
   }
 
   function modelId(x) { return String(x || '').replace(/^models\//, ''); }
-  /* 세대 번호 — gemini-2.5-flash-lite → 250, gemini-3.8-flash → 380 */
+  /* 세대 번호 — gemini-2.5-flash-lite → 205, gemini-3.8-flash → 308 */
   function gen(id) {
     var m = String(id || '').match(/^gemini-(\d+)(?:\.(\d+))?/);
     return m ? Number(m[1]) * 100 + Number(m[2] || 0) : 0;
@@ -85,6 +93,27 @@
   /* 무료 등급 한도가 넉넉한 세대(2.x 이하)인지 — 3.x는 무료 키에서 429가 잦다 */
   function isFreeGenerous(id) { var g = gen(id); return g > 0 && g < 300; }
   function isPreview(id) { return /preview|experimental|exp-|thinking/i.test(String(id || '')); }
+
+  /* ── 생각(thinking) 끄기 (v1.1.11) ──────────────────────────
+     2.5 이상 flash 계열은 생각(thinking)이 기본으로 켜지는 경우가 있어
+     5초짜리 녹음 하나에 20~40초를 쏟는다. 짧은 받아적기에는 필요 없으니
+     0으로 꺼서 보낸다. (지원하지 않는 모델은 필드를 다시 빼고 재시도) */
+  function canThink(id) { return gen(id) >= 205 && kind(id) !== 'pro'; }
+  function withThinking(body, model) {
+    if (!canThink(model) || !body || !body.generationConfig) return body;
+    var gc = Object.assign({}, body.generationConfig, { thinkingConfig: { thinkingBudget: 0 } });
+    return Object.assign({}, body, { generationConfig: gc });
+  }
+  function stripThinking(body) {
+    if (!body || !body.generationConfig || !body.generationConfig.thinkingConfig) return null;
+    var gc = Object.assign({}, body.generationConfig);
+    delete gc.thinkingConfig;
+    return Object.assign({}, body, { generationConfig: gc });
+  }
+  function thinkingRejected(status, msg) {
+    if (status !== 400) return false;
+    return /thinking|thinkingBudget|Unknown name|Invalid JSON payload|budget 0|must be greater/i.test(msg || '');
+  }
   function newestFirst(a, b) {
     var ga = gen(a), gb = gen(b);
     if (ga !== gb) return gb - ga;
@@ -139,6 +168,16 @@
     }, function (err) {
       clearTimeout(timer);
       throw err;
+    });
+  }
+
+  /* 시간 한도를 둔 대기 — 끝나지 않으면 null 로 넘어간다(멈춤 방지) */
+  function withLimit(p, ms) {
+    return new Promise(function (resolve) {
+      var done = false;
+      var t = setTimeout(function () { if (!done) { done = true; resolve(null); } }, Math.max(50, ms));
+      Promise.resolve(p).then(function (v) { if (!done) { done = true; clearTimeout(t); resolve(v); } },
+        function () { if (!done) { done = true; clearTimeout(t); resolve(null); } });
     });
   }
 
@@ -275,10 +314,11 @@
         if (left <= 300) { timedOut = true; break; }
         if (left < ms) ms = left;
       }
+      var payload = withThinking(body, model);
       var res, txt;
       try {
         var got = await fetchWithTimeout(BASE + '/models/' + encodeURIComponent(model) + ':generateContent?key=' + encodeURIComponent(key), {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
         }, ms);
         res = got.res;
         txt = got.txt;
@@ -290,6 +330,22 @@
         }
         /* 오프라인·네트워크 단절: 다른 모델을 시도해도 같으므로 바로 알린다 */
         throw new Error(NET_MSG);
+      }
+      /* 생각 끄기 필드를 모르는 모델 — 필드를 빼고 같은 모델을 한 번 더 */
+      if (!res.ok && thinkingRejected(res.status, errText(txt))) {
+        var plain = stripThinking(payload);
+        if (plain && (!deadline || deadline - Date.now() > 800)) {
+          try {
+            var got2 = await fetchWithTimeout(BASE + '/models/' + encodeURIComponent(model) + ':generateContent?key=' + encodeURIComponent(key), {
+              method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(plain)
+            }, ms);
+            res = got2.res;
+            txt = got2.txt;
+          } catch (e2) {
+            if (e2 && e2.message === 'timeout') { timedOut = true; continue; }
+            throw new Error(NET_MSG);
+          }
+        }
       }
       if (res.ok) {
         gset(GOOD_KEY, { fp: fp(key), id: model, t: Date.now() });
@@ -392,68 +448,98 @@
     return bytesToBase64(new Uint8Array(buf));
   }
 
-  /* 모노로 내리고 rate 로 다시 샘플링 (OfflineAudioContext 없으면 단순 보간) */
+  /* 모노로 내리고 rate 로 다시 샘플링 (단순 보간) — OfflineAudioContext 를 쓰지 않는다.
+     v1.1.11: 안드로이드에서 startRendering() 이 영영 끝나지 않는 경우가 있어
+     계산만으로 끝나는 방식(선형 보간)으로 바꿨다. 계산량은 짧은 메모에선 무시할 수준. */
   function toMono(buffer, rate) {
-    var OAC = global.OfflineAudioContext || global.webkitOfflineAudioContext;
-    var len = Math.max(1, Math.round((buffer.duration || 0) * rate));
-    if (OAC) {
-      try {
-        var off = new OAC(1, len, rate);
-        var src = off.createBufferSource();
-        src.buffer = buffer;
-        src.connect(off.destination);
-        src.start(0);
-        var p = off.startRendering();
-        if (p && p.then) return p.then(function (rendered) { return rendered.getChannelData(0); });
-      } catch (e) { /* 아래 단순 변환으로 */ }
-    }
     var ch = buffer.numberOfChannels || 1;
     var n = buffer.length;
     var srcRate = buffer.sampleRate || rate;
+    var len = Math.max(1, Math.round((buffer.duration || 0) * rate));
     var mono = new Float32Array(len);
     var data = [];
     for (var c = 0; c < ch; c++) data.push(buffer.getChannelData(c));
+    var step = srcRate / rate;
     for (var i = 0; i < len; i++) {
-      var pos = i * srcRate / rate;
-      var i0 = Math.floor(pos), f = pos - i0;
-      var i1 = Math.min(n - 1, i0 + 1);
+      var pos = i * step;
+      var i0 = pos | 0;
+      if (i0 >= n) i0 = n - 1;
+      var i1 = i0 + 1 < n ? i0 + 1 : i0;
+      var f = pos - i0;
       var sum = 0;
       for (var k = 0; k < ch; k++) sum += data[k][i0] * (1 - f) + data[k][i1] * f;
       mono[i] = sum / ch;
     }
-    return Promise.resolve(mono);
+    return mono;
   }
 
+  /* 변환 결과 진단 — 화면에 보여 주려고 남긴다 */
+  var lastConvert = { at: 0, ok: false, ms: 0, mime: '', note: '', sec: 0 };
+  function convNote(ok, t0, mime, note, sec) {
+    lastConvert = { at: Date.now(), ok: !!ok, ms: Date.now() - t0, mime: mime || '', note: note || '', sec: sec || 0 };
+  }
+
+  /* Gemini 가 공식으로 읽는 형식 */
+  function nativeAudio(mime) {
+    return /^audio\/(wav|x-wav|wave|mpeg|mp3|aiff|aac|ogg|flac)$/.test(String(mime || '').toLowerCase());
+  }
+
+  /* 녹음 길이 추정 — 길면 메모리·요청 크기가 커져 기기가 버티지 못한다 */
+  function audioSeconds(audio, parsed) {
+    var s = Number(audio && audio.duration) || 0;
+    if (s > 0) return s;
+    var bytes = parsed && parsed.b64 ? Math.floor(parsed.b64.length * 3 / 4) : 0;
+    return bytes > 0 ? bytes / 4000 : 0;   /* opus ~32kbps ≈ 4KB/s */
+  }
+
+  /* ── 녹음 파일 → inlineData (v1.1.10 / 한도 강화 v1.1.11) ────────
+     모든 단계에 시간 한도를 둔다. 변환이 늦거나 실패하면 null 로 끝나고
+     부르는 쪽(organize)이 바로 안내한다 — '받아 적는 중…'에서 멈추지 않는다. */
   async function toInlineAudio(audio) {
-    if (!audio || !audio.data) return null;
+    var t0 = Date.now();
+    if (!audio || !audio.data) { convNote(false, t0, '', 'no-data'); return null; }
     var parsed = parseDataURL(audio.data);
-    if (!parsed) return null;
+    if (!parsed) { convNote(false, t0, '', 'bad-data-url'); return null; }
     var mime = parsed.mime || String(audio.mime || '').toLowerCase();
-    /* Gemini 가 공식으로 읽는 형식은 그대로 보낸다 */
-    if (/^audio\/(wav|x-wav|wave|mpeg|mp3|aiff|aac|ogg|flac)$/.test(mime) && parsed.b64.length <= MAX_B64) {
+    var sec = audioSeconds(audio, parsed);
+    if (sec > MAX_SEC) { convNote(false, t0, mime, 'too-long', sec); return null; }
+    /* Gemini 가 바로 읽는 형식은 그대로 보낸다 */
+    if (nativeAudio(mime) && parsed.b64.length <= MAX_B64) {
+      convNote(true, t0, mime, 'native', sec);
       return { inlineData: { mimeType: mime, data: parsed.b64 } };
     }
-    /* webm·mp4·3gp 등 → 16kHz 모노 WAV */
+    var rawFallback = function (note) {
+      convNote(false, t0, mime, note, sec);
+      if (nativeAudio(mime) && parsed.b64.length <= MAX_B64) return { inlineData: { mimeType: mime, data: parsed.b64 } };
+      return null;
+    };
     var AC = global.AudioContext || global.webkitAudioContext;
-    if (!AC) return parsed.b64.length <= MAX_B64 ? { inlineData: { mimeType: mime || 'audio/webm', data: parsed.b64 } } : null;
+    if (!AC) return rawFallback('no-audiocontext');
     var ctx = null, buffer = null;
     try {
       ctx = new AC();
+      try { if (ctx.state === 'suspended' && ctx.resume) ctx.resume(); } catch (e) {}
       var bytes = base64ToBytes(parsed.b64);
-      buffer = await ctx.decodeAudioData(bytes.buffer.slice(0));
+      buffer = await withLimit(ctx.decodeAudioData(bytes.buffer.slice(0)), Math.min(DECODE_LIMIT, CONVERT_LIMIT));
     } catch (e) {
+      buffer = null;
+    }
+    if (!buffer) {
       try { ctx && ctx.close(); } catch (e2) {}
-      return parsed.b64.length <= MAX_B64 ? { inlineData: { mimeType: mime || 'audio/webm', data: parsed.b64 } } : null;
+      return rawFallback('decode-failed');
     }
     try {
-      var dur = buffer.duration || 0;
-      var rate = dur > 300 ? 8000 : 16000;   /* 길면 8kHz — 요청 크기 안으로 */
-      var samples = await toMono(buffer, rate);
+      var dur = buffer.duration || sec || 0;
+      var rate = dur > 180 ? 8000 : 16000;   /* 길면 8kHz — 요청 크기 안으로 */
+      var samples = toMono(buffer, rate);
       var wav = wavBase64(samples, rate);
       if (wav.length > MAX_B64) throw new Error('audio-too-big');
+      convNote(true, t0, 'audio/wav', 'ok', dur);
       return { inlineData: { mimeType: 'audio/wav', data: wav } };
+    } catch (e3) {
+      return rawFallback('wav-failed');
     } finally {
-      try { ctx && ctx.close(); } catch (e3) {}
+      try { ctx && ctx.close(); } catch (e4) {}
     }
   }
 
@@ -466,6 +552,44 @@
     return parts;
   }
 
+  /* 진행 상황 알림 — 화면이 멈춘 것처럼 보이지 않게 한다 */
+  var onEvent = null;
+  function emit(stage, model, extra) {
+    try { if (typeof onEvent === 'function') onEvent({ stage: stage, model: model || '', at: Date.now(), extra: extra || {} }); } catch (e) {}
+  }
+
+  /* ── 받아적기만 (스키마 없이) — v1.1.11 ─────────────────────
+     responseSchema + inlineData 조합을 모델이 거절하거나 JSON 이 아닌 답을
+     돌려주는 경우를 위한 2차 경로. 스키마·MIME 지정 없이 "그대로 받아 적기"만
+     시키므로 오디오 입력과의 궁합이 가장 좋다. 받아쓴 글만 돌려준다. */
+  function envelopeText(txt) {
+    var t = String(txt || '').trim();
+    try {
+      var env = JSON.parse(t);
+      if (env && env.candidates && env.candidates.length) {
+        var parts = (env.candidates[0].content && env.candidates[0].content.parts) || [];
+        return parts.map(function (p) { return p && p.text ? p.text : ''; }).join('').trim();
+      }
+    } catch (e) {}
+    return t;
+  }
+  async function transcribe(key, part, deadline) {
+    var body = {
+      contents: [{ role: 'user', parts: [
+        { text: '첨부한 오디오를 한국어로 그대로 받아 적어 줘. 설명·머리말·따옴표 없이 들린 말만 적고, 끝에 마침표까지 적어. 잘 안 들리는 부분은 …로 표시해.' },
+        part
+      ] }],
+      generationConfig: { temperature: 0, maxOutputTokens: 1024 }
+    };
+    var c = await candidates(key);
+    if (!(deadline - Date.now() > 500)) return '';
+    var r = await tryModels(key, body, c.list, { ms: TIMEOUT_TRANSCRIBE, deadline: deadline, audio: true });
+    if (!r.model) return '';
+    var out = envelopeText(r.text).replace(/^["'“”]+|["'“”]+$/g, '').trim();
+    if (out.replace(/[^0-9A-Za-z가-힣]/g, '').length < 2) return '';
+    return out;
+  }
+
   async function organize(key, text, today, audio) {
     var started = Date.now();
     var isAudio = !!(audio && audio.data);
@@ -473,9 +597,19 @@
     var deadline = started + budget;
     var part = null;
     if (isAudio) {
-      part = await toInlineAudio(audio);
-      if (!part && !String(text || '').trim()) {
-        throw new Error('녹음 파일을 읽지 못했어요. 내용을 직접 적어 주세요.');
+      emit('convert');
+      part = await withLimit(toInlineAudio(audio), CONVERT_LIMIT);
+      if (!part) {
+        var note = lastConvert.note || '';
+        if (note === 'too-long') {
+          throw new Error('5분이 넘는 녹음은 받아적기가 어려워요. 짧게 나눠 녹음해 주세요.');
+        }
+        if (!String(text || '').trim()) {
+          throw new Error(/decode|data/.test(note)
+            ? '이 녹음을 이 기기에서 읽지 못했어요. 다시 한 번 녹음하거나 내용을 직접 적어 주세요.'
+            : '녹음 파일을 읽지 못했어요. 내용을 직접 적어 주세요.');
+        }
+        isAudio = false;   /* 글이 있으면 오디오 없이 정리 */
       }
     }
     var tmpl = (isAudio && (global.HDEngine && global.HDEngine.PROMPT_AUDIO)) ? global.HDEngine.PROMPT_AUDIO
@@ -492,6 +626,7 @@
     };
     var c = await candidates(key);
     if (deadline - Date.now() <= 300) throw new Error(TIMEOUT_MSG);
+    emit('organize', c.list[0]);
     var r = await tryModels(key, body, c.list, { ms: isAudio ? TIMEOUT_AUDIO : TIMEOUT, deadline: deadline, audio: !!part });
     if (!r.model) {
       /* 후보가 전부 사라진 모델이면 목록을 새로 받아 새 모델까지 한 번 더 시도.
@@ -504,12 +639,23 @@
         if (fresh.length) r = await tryModels(key, body, fresh, { ms: isAudio ? TIMEOUT_AUDIO : TIMEOUT, deadline: deadline, audio: !!part });
       }
     }
-    if (!r.model) {
-      if (isAudio) throw new Error('이 녹음은 AI가 읽지 못했어요. 내용을 직접 적어 주세요.');
-      throw new Error('이 키로 쓸 수 있는 Gemini 모델을 찾지 못했어요. AI Studio에서 새 키를 만들어 주세요.');
+    if (r.model) {
+      try {
+        var json = readAnswer(r.text);
+        return { data: json, model: r.model };
+      } catch (eJson) {
+        if (!part) throw eJson;
+        emit('organize-json-failed', r.model);
+      }
     }
-    var json = readAnswer(r.text);
-    return { data: json, model: r.model };
+    /* 2차: 받아적기만 (스키마 없이) — 여기서 성공하면 화면이 규칙 정리로 마무리한다 */
+    if (part) {
+      emit('transcribe');
+      var t2 = await transcribe(key, part, Date.now() + BUDGET_TRANSCRIBE);
+      if (t2) return { data: { transcript: t2 }, model: 'transcribe', transcriptOnly: true };
+    }
+    if (isAudio) throw new Error('이 녹음은 AI가 읽지 못했어요. 내용을 직접 적어 주세요.');
+    throw new Error('이 키로 쓸 수 있는 Gemini 모델을 찾지 못했어요. AI Studio에서 새 키를 만들어 주세요.');
   }
 
   /* 연결 테스트: 후보 4개를 끝까지 시도해 1개라도 되면 연결됨 */
@@ -529,9 +675,12 @@
   global.HDGemini = {
     TIMEOUT: TIMEOUT, TIMEOUT_AUDIO: TIMEOUT_AUDIO, TEST_TIMEOUT: TEST_TIMEOUT, DISCOVER_TIMEOUT: DISCOVER_TIMEOUT,
     BUDGET_ORGANIZE: BUDGET_ORGANIZE, BUDGET_ORGANIZE_AUDIO: BUDGET_ORGANIZE_AUDIO,
-    organize: organize, test: test,
+    BUDGET_TRANSCRIBE: BUDGET_TRANSCRIBE, CONVERT_LIMIT: CONVERT_LIMIT, MAX_SEC: MAX_SEC,
+    organize: organize, test: test, transcribe: transcribe,
     discover: discover, candidates: candidates, extractJson: extractJson, readAnswer: readAnswer,
-    tryModels: tryModels, toInlineAudio: toInlineAudio, wavBase64: wavBase64,
+    tryModels: tryModels, toInlineAudio: toInlineAudio, wavBase64: wavBase64, toMono: toMono,
+    lastConvert: function () { return lastConvert; },
+    onEvent: function (fn) { onEvent = fn; },
     FALLBACK: FALLBACK, MAX_TRY: MAX_TRY
   };
 })(typeof window !== 'undefined' ? window : globalThis);

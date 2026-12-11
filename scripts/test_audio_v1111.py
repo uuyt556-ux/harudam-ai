@@ -1,0 +1,393 @@
+#!/usr/bin/env python3
+"""하루담 v1.1.11 — 녹음 후 AI 받아쓰기 '멈춤' 회귀 검사 (Gemini 응답은 모킹)
+
+검사 항목
+  A. 실제 MediaRecorder 녹음(webm/opus) → WAV 변환 → transcript 채움 → 버튼 복구
+  B. 진행 표시: 기다리는 동안 버튼에 'N초'가 올라간다 (멈춘 것처럼 보이지 않음)
+  C. decodeAudioData 가 영영 안 끝나는 기기 → 변환 4초 안에 포기, 6초 안에 안내
+  D. 모델이 30초씩 늦게 답하는 상황 → 전체 28초 안에 버튼 복구(예전 50초)
+  E. JSON+오디오를 거절(400)하는 모델 → '받아적기만' 2차 경로로 성공
+  F. thinkingConfig: 2.5/3.x 에는 켜서 보내고 2.0-flash 에는 넣지 않는다
+  G. thinkingConfig 를 모르는 모델(400 Unknown name) → 필드 빼고 같은 모델 재시도
+  H. 5분 초과 녹음 → 변환 시도 없이 바로 안내
+  I. 글로만 정리(기존 동작) — 오디오 안 실림, 프롬프트 유지
+  J. 설정 화면에 최근 음성 진단 문구 표시
+
+실행:
+  LD_LIBRARY_PATH=/workspace/work/pw-libs/usr/lib/x86_64-linux-gnu \
+    python3 scripts/test_audio_v1111.py
+"""
+import base64
+import http.server
+import json
+import os
+import socketserver
+import subprocess
+import tempfile
+import threading
+import time
+
+from playwright.sync_api import sync_playwright
+
+ROOT = "/workspace/work/harudam-ai"
+PORT = 8902
+CHROME = "/workspace/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome"
+TMP = tempfile.mkdtemp(prefix="hd-v1111-")
+results = []
+
+
+def check(name, ok, detail=""):
+    results.append((name, bool(ok), detail))
+    print(("PASS  " if ok else "FAIL  ") + name + (("  — " + str(detail)) if detail else ""), flush=True)
+
+
+class Handler(http.server.SimpleHTTPRequestHandler):
+    def __init__(self, *a, **kw):
+        super().__init__(*a, directory=ROOT, **kw)
+
+    def log_message(self, *a):
+        pass
+
+
+def serve():
+    socketserver.TCPServer.allow_reuse_address = True
+    httpd = socketserver.TCPServer(("127.0.0.1", PORT), Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    return httpd
+
+
+def make_webm(seconds=1.2):
+    out = os.path.join(TMP, "clip.webm")
+    subprocess.run(["ffmpeg", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=%s" % seconds,
+                    "-c:a", "libopus", "-b:a", "24k", out], check=True, capture_output=True)
+    return out
+
+
+def data_url(path, mime):
+    with open(path, "rb") as f:
+        return "data:%s;base64,%s" % (mime, base64.b64encode(f.read()).decode())
+
+
+AI_JSON = {
+    "transcript": "내일 아침까지 거래처에 견적서 보내고, 저녁에 쿠팡 광고 정산 확인하기",
+    "title": "거래처 견적서 발송과 광고 정산",
+    "summary": "내일 아침까지 거래처에 견적서를 보내고, 저녁에는 쿠팡 광고 정산을 확인하려고 합니다.",
+    "category": "work",
+    "tags": ["견적서", "거래처", "쿠팡", "광고", "정산"],
+    "todos": [
+        {"text": "거래처 견적서 보내기", "due": "2026-12-12", "priority": "urgent"},
+        {"text": "쿠팡 광고 정산 확인하기", "due": None, "priority": "normal"},
+    ],
+    "points": ["견적서는 내일 아침까지", "저녁에 광고 정산 확인"],
+    "minutes": "## 거래처 견적서 발송 — 정리 초안\n\n- 견적서 발송\n- 광고 정산",
+    "blog": "제목: 견적서와 정산\n\n오늘 정리한 내용입니다.",
+}
+
+MODELS = {
+    "models": [
+        {"name": "models/gemini-2.5-flash-lite", "supportedGenerationMethods": ["generateContent"]},
+        {"name": "models/gemini-2.0-flash", "supportedGenerationMethods": ["generateContent"]},
+        {"name": "models/gemini-3.5-flash", "supportedGenerationMethods": ["generateContent"]},
+    ]
+}
+
+
+def envelope(obj, raw=None):
+    if raw is not None:
+        parts = [{"text": raw}]
+    else:
+        parts = [{"text": json.dumps(obj, ensure_ascii=False)}]
+    return {"candidates": [{"content": {"parts": parts}, "finishReason": "STOP"}]}
+
+
+def new_page(browser, url, key=None, handler=None):
+    ctx = browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True,
+                              has_touch=True, locale="ko-KR")
+    page = ctx.new_page()
+    errors, calls = [], []
+    page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: errors.append("pageerror: " + str(e)))
+
+    def route_handler(route):
+        req = route.request
+        u = req.url
+        if "/v1beta/models" in u and ":generateContent" not in u:
+            route.fulfill(status=200, content_type="application/json", body=json.dumps(MODELS))
+            return
+        if ":generateContent" in u:
+            body = {}
+            try:
+                body = json.loads(req.post_data or "{}")
+            except Exception:
+                pass
+            calls.append({"url": u, "body": body})
+            if handler:
+                handler(route, u, body, calls)
+                return
+            route.fulfill(status=200, content_type="application/json",
+                          body=json.dumps(envelope(AI_JSON)))
+            return
+        route.continue_()
+
+    page.route("**generativelanguage.googleapis.com/**", route_handler)
+    page.goto(url, wait_until="load")
+    page.wait_for_timeout(700)
+    page.evaluate("document.querySelector('#splash') && document.querySelector('#splash').click()")
+    page.wait_for_timeout(400)
+    if key:
+        page.evaluate("k => { localStorage.setItem('harudam.apiKey', JSON.stringify(k)); }", key)
+        page.reload(wait_until="load")
+        page.wait_for_timeout(600)
+    return ctx, page, errors, calls
+
+
+def btn(page):
+    return page.evaluate("""() => { const b = document.querySelector('#btnOrganize');
+        return {disabled: b.disabled, text: b.textContent.trim()}; }""")
+
+
+def set_audio(page, url, mime="audio/webm;codecs=opus", dur=1, size=30000):
+    page.evaluate("""a => { HDApp.rec.audio = {data: a.url, mime: a.mime, duration: a.dur, size: a.size};
+        document.querySelector('#memoText').value = ''; }""",
+                  {"url": url, "mime": mime, "dur": dur, "size": size})
+
+
+def parts_of(call):
+    return ((call["body"].get("contents") or [{}])[0] or {}).get("parts") or []
+
+
+def page_fetch_delay(page, ms, payload=None):
+    """페이지 안에서 generateContent 응답을 늦추거나 영영 안 주게 만든다(드라이버를 막지 않음)."""
+    body = json.dumps(envelope(AI_JSON))
+    page.evaluate("""cfg => {
+        const real = window.fetch;
+        window.fetch = function (u, o) {
+            if (String(u).indexOf(':generateContent') >= 0) {
+                if (cfg.ms === null) return new Promise(function () {});
+                return new Promise(function (resolve) {
+                    setTimeout(function () {
+                        resolve({ ok: true, status: 200, text: function () { return Promise.resolve(cfg.body); } });
+                    }, cfg.ms);
+                });
+            }
+            return real(u, o);
+        };
+    }""", {"ms": ms, "body": body})
+
+
+def main():
+    httpd = serve()
+    base = "http://127.0.0.1:%d/index.html?nosplash=1" % PORT
+    webm = data_url(make_webm(), "audio/webm;codecs=opus")
+    key = "AIzaTEST-key-0123456789abcdef"
+
+    with sync_playwright() as pw:
+        b = pw.chromium.launch(executable_path=CHROME, args=[
+            "--no-sandbox", "--use-fake-ui-for-media-stream",
+            "--use-fake-device-for-media-stream", "--autoplay-policy=no-user-gesture-required"])
+        browser = b
+
+        # ── A/B. 실제 MediaRecorder 녹음 → 받아쓰기 (모킹 응답) ──
+        ctx, page, errors, calls = new_page(browser, base, key=key)
+        check("A1 콘솔 오류 없음", not errors, errors[:3])
+        check("A2 버전 1.1.11", page.evaluate("HDApp.APP.version") == "1.1.11")
+        page.evaluate("HDApp.go('record')")
+        page.wait_for_timeout(300)
+        ctx.grant_permissions(["microphone"])
+        page.evaluate("document.querySelector('#recBtn').click()")
+        page.wait_for_timeout(2500)
+        page.evaluate("document.querySelector('#recBtn').click()")
+        page.wait_for_timeout(1200)
+        rec = page.evaluate("""() => ({has: !!(HDApp.rec.audio && HDApp.rec.audio.data),
+            mime: HDApp.rec.audio && HDApp.rec.audio.mime,
+            size: HDApp.rec.audio && HDApp.rec.audio.size})""")
+        check("A3 실제 녹음 파일 생성", rec["has"] and rec["size"] > 1000, rec)
+        t0 = time.time()
+        page.click("#btnOrganize")
+        seen = []
+        for _ in range(24):
+            st = btn(page)
+            if not st["disabled"]:
+                break
+            seen.append(st["text"])
+            page.wait_for_timeout(250)
+        page.wait_for_function("() => !document.querySelector('#btnOrganize').disabled", timeout=40000)
+        took = time.time() - t0
+        st = btn(page)
+        memo = page.evaluate("document.querySelector('#memoText').value")
+        check("A4 버튼 복구", (not st["disabled"]) and st["text"] == "✨ AI 정리하기", st)
+        check("A5 받아쓴 글이 메모에", memo.startswith("내일 아침까지 거래처에"), memo)
+        check("A6 결과 카드", page.locator("#organizeResult .res-card").count() == 1)
+        check("A7 할 일 2개", page.evaluate("HDApp.state.todos.length") == 2,
+              page.evaluate("HDApp.state.todos.length"))
+        parts = parts_of(calls[-1])
+        inline = [p for p in parts if "inlineData" in p]
+        check("A8 inlineData(audio/wav) 전송", bool(inline) and inline[0]["inlineData"]["mimeType"] == "audio/wav",
+              [list(p) for p in parts])
+        check("A9 5초 안에 끝남(모킹)", took < 5, "%.1fs" % took)
+        page.evaluate("HDApp.go('settings')")
+        page.wait_for_timeout(300)
+        dg = page.locator("#audioDiag").inner_text()
+        check("J1 설정에 최근 음성 진단 표시", "최근 음성" in dg, dg)
+        ctx.close()
+
+        # ── B. 진행 표시 (모델이 2.5초 늦게 답할 때) ──
+        ctx, page, errors, calls = new_page(browser, base, key=key)
+        page_fetch_delay(page, 2500)
+        set_audio(page, webm)
+        t0 = time.time()
+        page.click("#btnOrganize")
+        seen = []
+        while time.time() - t0 < 12:
+            st = btn(page)
+            seen.append(st["text"])
+            if not st["disabled"]:
+                break
+            page.wait_for_timeout(400)
+        check("B1 진행 표시에 '초'가 올라가 멈춘 것처럼 보이지 않음", any("초" in s for s in seen), seen[:4])
+        check("B2 끝나면 버튼 문구 복구", btn(page)["text"] == "✨ AI 정리하기", btn(page))
+        ctx.close()
+
+        # ── F. thinkingConfig 세대별 적용 ──
+        def h_think(route, u, body, calls):
+            route.fulfill(status=200, content_type="application/json", body=json.dumps(envelope(AI_JSON)))
+
+        ctx, page, errors, calls = new_page(browser, base, key=key, handler=h_think)
+        set_audio(page, webm)
+        page.click("#btnOrganize")
+        page.wait_for_function("() => !document.querySelector('#btnOrganize').disabled", timeout=30000)
+        gcs = [(c["url"].split("/models/")[1].split(":")[0], c["body"]["generationConfig"].get("thinkingConfig"))
+               for c in calls]
+        first = gcs[0] if gcs else ("", None)
+        check("F1 첫 후보 2.5-flash-lite 에 thinkingBudget 0",
+              first[0] == "gemini-2.5-flash-lite" and first[1] == {"thinkingBudget": 0}, gcs[:2])
+        check("F2 2.0-flash 요청에는 thinkingConfig 없음(필드 미지원)",
+              all(tc is None for m, tc in gcs if m == "gemini-2.0-flash"), gcs[:3])
+        ctx.close()
+
+        # ── G. thinkingConfig 모르는 모델 → 필드 빼고 재시도 ──
+        state = {"n": 0}
+
+        def h_unknown(route, u, body, calls):
+            if "thinkingConfig" in body.get("generationConfig", {}):
+                state["n"] += 1
+                route.fulfill(status=400, content_type="application/json", body=json.dumps(
+                    {"error": {"message": "Invalid JSON payload received. Unknown name \"thinkingConfig\""}}))
+                return
+            route.fulfill(status=200, content_type="application/json", body=json.dumps(envelope(AI_JSON)))
+
+        ctx, page, errors, calls = new_page(browser, base, key=key, handler=h_unknown)
+        set_audio(page, webm)
+        page.click("#btnOrganize")
+        page.wait_for_function("() => !document.querySelector('#btnOrganize').disabled", timeout=30000)
+        check("G1 Unknown name → 필드 제거 후 성공", state["n"] >= 1 and
+              page.locator("#organizeResult .res-card").count() == 1, state)
+        check("G2 두 번째 요청엔 thinkingConfig 없음",
+              len(calls) >= 2 and "thinkingConfig" not in calls[1]["body"]["generationConfig"], len(calls))
+        ctx.close()
+
+        # ── E. JSON+오디오 400 → 받아적기만 2차 경로 ──
+        def h_reject(route, u, body, calls):
+            gc = body.get("generationConfig") or {}
+            if gc.get("responseSchema") or gc.get("responseMimeType"):
+                route.fulfill(status=400, content_type="application/json", body=json.dumps(
+                    {"error": {"message": "audio input is not supported with response schema"}}))
+                return
+            route.fulfill(status=200, content_type="application/json",
+                          body=json.dumps(envelope(None, raw="내일 아침까지 거래처에 견적서 보내고 저녁에 광고 정산 확인")))
+
+        t0 = time.time()
+        ctx, page, errors, calls = new_page(browser, base, key=key, handler=h_reject)
+        set_audio(page, webm)
+        page.click("#btnOrganize")
+        page.wait_for_function("() => !document.querySelector('#btnOrganize').disabled", timeout=30000)
+        took = time.time() - t0
+        memo = page.evaluate("document.querySelector('#memoText').value")
+        toast = page.locator("#toast").inner_text()
+        check("E1 받아적기 2차 경로로 메모 채움", memo.startswith("내일 아침까지 거래처에"), memo)
+        check("E2 결과 카드(기본 정리)", page.locator("#organizeResult .res-card").count() == 1)
+        check("E3 진단에 AI 받아쓰기로 기록", "AI 받아쓰기" in page.evaluate(
+            "HDApp.go('settings'), document.querySelector('#audioDiag').textContent"))
+        check("E4 20초 안에 끝남", took < 20, "%.1fs" % took)
+        ctx.close()
+
+        # ── C. decodeAudioData 가 멈추는 기기 ──
+        def h_ok(route, u, body, calls):
+            route.fulfill(status=200, content_type="application/json", body=json.dumps(envelope(AI_JSON)))
+
+        ctx, page, errors, calls = new_page(browser, base, key=key, handler=h_ok)
+        page.evaluate("""() => {
+            const AC = window.AudioContext;
+            const fake = function () { return { state: 'running', sampleRate: 44100,
+                decodeAudioData: function () { return new Promise(function () {}); },
+                close: function () { return Promise.resolve(); },
+                resume: function () {} }; };
+            window.AudioContext = fake; window.webkitAudioContext = fake;
+        }""")
+        set_audio(page, webm)
+        t0 = time.time()
+        page.click("#btnOrganize")
+        page.wait_for_function("() => !document.querySelector('#btnOrganize').disabled", timeout=30000)
+        took = time.time() - t0
+        cv = page.evaluate("HDGemini.lastConvert()")
+        st = btn(page)
+        check("C1 변환은 5초 안에 포기", cv["ms"] < 5000 and not cv["ok"], cv)
+        check("C2 화면은 8초 안에 안내하고 버튼 복구", took < 8 and st["text"] == "✨ AI 정리하기",
+              "%.1fs %s" % (took, st))
+        check("C3 녹음은 그대로 두고 안내", "녹음은 그대로" in page.locator("#recHint").inner_text(),
+              page.locator("#recHint").inner_text())
+        ctx.close()
+
+        # ── D. 모델이 영영 안 답하는 상황 ──
+        ctx, page, errors, calls = new_page(browser, base, key=key)
+        page_fetch_delay(page, None)
+        set_audio(page, webm)
+        t0 = time.time()
+        page.click("#btnOrganize")
+        seen = []
+        while time.time() - t0 < 34:
+            st = btn(page)
+            seen.append(st["text"])
+            if not st["disabled"]:
+                break
+            page.wait_for_timeout(400)
+        took = time.time() - t0
+        check("D1 아무리 느려도 30초 안에 버튼 복구", took < 30, "%.1fs" % took)
+        check("D2 그동안 진행 초가 계속 올라감", any("초" in s for s in seen[1:]), seen[:3])
+        check("D3 안내 후 녹음은 그대로", "녹음은 그대로" in page.locator("#recHint").inner_text(),
+              page.locator("#recHint").inner_text())
+        ctx.close()
+
+        # ── H. 5분 초과 녹음 ──
+        ctx, page, errors, calls = new_page(browser, base, key=key, handler=h_ok)
+        set_audio(page, webm, dur=700, size=9 * 1024 * 1024)
+        t0 = time.time()
+        page.click("#btnOrganize")
+        page.wait_for_function("() => !document.querySelector('#btnOrganize').disabled", timeout=15000)
+        took = time.time() - t0
+        toast = page.locator("#toast").inner_text()
+        check("H1 5분 초과는 바로 안내", took < 4 and "5분" in toast, "%.1fs %s" % (took, toast))
+        ctx.close()
+
+        # ── I. 글로만 정리(기존 동작 유지) ──
+        ctx, page, errors, calls = new_page(browser, base, key=key, handler=h_ok)
+        page.fill("#memoText", "내일 아침까지 거래처에 견적서 보내고 저녁에 정산 확인")
+        page.click("#btnOrganize")
+        page.wait_for_function("() => !document.querySelector('#btnOrganize').disabled", timeout=30000)
+        parts = parts_of(calls[-1])
+        check("I1 글 정리엔 오디오 없음", len(parts) == 1 and "text" in parts[0], parts)
+        txt = json.dumps(parts, ensure_ascii=False)
+        check("I2 글 프롬프트 유지([메모] 포함)", "[메모]" in txt, txt[:100])
+        check("I3 메모 글 유지", page.evaluate("document.querySelector('#memoText').value").startswith("내일 아침까지"))
+        ctx.close()
+
+        browser.close()
+
+    httpd.shutdown()
+    ok = sum(1 for _, o, _ in results if o)
+    print("\n%d/%d PASS" % (ok, len(results)))
+    return 0 if ok == len(results) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

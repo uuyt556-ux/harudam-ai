@@ -31,7 +31,7 @@ import time
 
 from playwright.sync_api import sync_playwright
 
-ROOT = "/workspace/work/harudam-119"
+ROOT = "/workspace/work/harudam-ai"
 PORT = 8896
 CHROME = "/workspace/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome"
 results = []
