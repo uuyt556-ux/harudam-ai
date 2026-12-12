@@ -11,6 +11,7 @@
    · 생각(thinking) 시간을 꺼서 5초 녹음에 20~40초를 기다리지 않는다 (v1.1.11)
    · 1차(JSON 정리)가 시간 초과·혼잡·JSON 실패로 끝나도 2차(받아적기)까지 반드시 간다 (v1.1.12)
    · 실패 시 규칙 기반 정리로 즉시 대체 (v1.1.6) — 단 5xx 안내문에는 '규칙 기반' 문구를 넣지 않는다 (v1.1.13)
+   · 429(무료 한도)와 5xx(서버 혼잡)를 구분해 안내 — 섞여 실패해도 마지막 오류로 덮지 않는다 (v1.1.14)
    ============================================================ */
 (function (global) {
   'use strict';
@@ -297,6 +298,26 @@
     return msg || ('Gemini 오류 (' + status + ')');
   }
 
+  /* ── 429(무료 한도) 와 5xx(서버 혼잡) 구분 (v1.1.14) ────────
+     둘은 사용자가 할 일이 다르다.
+       · 429 → 오늘 무료 호출 한도를 다 씀 → 내일 다시 / 새 키
+       · 5xx → 서버가 잠시 붐빔 → 몇 분 뒤 다시
+     그래서 후보를 돌다가 마지막 오류 하나로 덮어쓰지 않고, 원인별로 따로 기억해
+     전부 429면 429, 전부 5xx면 5xx, 섞이면 두 원인을 함께 알린다. */
+  function quotaBusy(status, msg) {
+    if (status === 429) return true;
+    return /RESOURCE_EXHAUSTED|rate.?limit|quota|too many requests/i.test(msg || '');
+  }
+  function busyError(quota, server) {
+    if (quota && server) {
+      return '오늘 무료 호출 한도를 넘었거나 AI 서버가 잠시 혼잡해 응답하지 않아요. 잠시 후 다시 시도해 주세요. (' +
+        quota.status + '·' + server.status + ')';
+    }
+    if (quota) return '오늘 무료 호출 한도를 넘었어요. 잠시 후 다시 시도해 주세요. (' + quota.status + ')';
+    if (server) return 'AI 서버가 잠시 혼잡해 응답하지 않아요. 잠시 후 다시 시도해 주세요. (' + server.status + ')';
+    return '';
+  }
+
   /* ── 모델별 호출 + 자동 폴백 (v1.1.6) ────────────────────
      · 404 / 400(modelGone) → 다음 모델
      · 429(무료 한도) / 5xx(서버 혼잡) → 마지막 후보가 아니면 다음 모델
@@ -312,6 +333,12 @@
     var busy = null, gone = null, timedOut = false;
     var list = models || [];
     var saw5xx = false, only5xx = true;   /* 후보 전부가 5xx(서버 혼잡)로만 막혔는지 (v1.1.13) */
+    /* 429(한도)와 5xx(혼잡)를 따로 기억 — 마지막 오류로 덮어쓰지 않는다 (v1.1.14) */
+    var quota = null, server = null;
+    function noteBusy(status, txt) {
+      busy = { status: status, txt: txt };
+      if (quotaBusy(status, errText(txt))) quota = busy; else server = busy;
+    }
     for (var i = 0; i < list.length; i++) {
       var model = list[i];
       var ms = perModel;
@@ -360,7 +387,7 @@
       }
       var msg = errText(txt);
       if (modelBusy(res.status, msg)) {
-        busy = { status: res.status, txt: txt };
+        noteBusy(res.status, txt);
         if (res.status >= 500) {
           /* 503 같은 서버 혼잡은 몇 초 안에 풀린다 — 다음 모델로 넘어가기 전에 잠깐 쉰다 (v1.1.13) */
           saw5xx = true;
@@ -398,15 +425,16 @@
             gset(GOOD_KEY, { fp: fp(key), id: list[0], t: Date.now() });
             return { model: list[0], text: retry.txt };
           }
-          if (modelBusy(retry.res.status, errText(retry.txt))) busy = { status: retry.res.status, txt: retry.txt };
+          if (modelBusy(retry.res.status, errText(retry.txt))) noteBusy(retry.res.status, retry.txt);
         } catch (e3) {
           if (e3 && e3.message === 'timeout') timedOut = true;
           else throw new Error(NET_MSG);
         }
       }
     }
-    /* 모두 실패 — 실제 원인에 맞는 안내 (한도/혼잡 → 지연 → 모델 없음) */
-    if (busy) throw new Error(apiError(busy.status, busy.txt));
+    /* 모두 실패 — 실제 원인에 맞는 안내 (한도/혼잡 → 지연 → 모델 없음).
+       전부 429면 한도, 전부 5xx면 혼잡, 섞였으면 두 원인을 함께 (v1.1.14) */
+    if (busy) throw new Error(busyError(quota, server) || apiError(busy.status, busy.txt));
     if (timedOut) throw new Error(TIMEOUT_MSG);
     return { gone: true, msg: gone ? errText(gone.txt) : '', tried: list };
   }

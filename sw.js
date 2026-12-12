@@ -1,5 +1,5 @@
 /* 하루담 HaruDam — service worker */
-var CACHE = 'harudam-v1.1.13';
+var CACHE = 'harudam-v1.1.14';
 var ASSETS = [
   './',
   './index.html',

@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  var APP = { name: '하루담', en: 'HaruDam', version: '1.1.13', contact: 'uuyt556@gmail.com' };
+  var APP = { name: '하루담', en: 'HaruDam', version: '1.1.14', contact: 'uuyt556@gmail.com' };
   var ST = window.HDStickers;
   var ENG = window.HDEngine;
   var TH = window.HDTheme;
@@ -666,8 +666,18 @@
             });
           }
           if (!text) {
-            /* 오디오만 실패 — 503·429처럼 잠시 뒤 풀리는 혼잡은 '규칙 정리' 안내를 붙이지 않고 다시 누르게 한다 (v1.1.13) */
-            if (/503|혼잡|한도|429/.test(msg)) {
+            /* 오디오만 실패 — 원인에 따라 안내를 나눈다 (v1.1.14)
+               · 429(무료 호출 한도) → 오늘 한도를 넘었다는 것을 명확히, 새 키 안내
+               · 5xx(503 등 서버 혼잡) → 잠시 후 다시 누르면 된다는 안내
+               · 둘이 섞여 실패 → 두 원인을 함께 안내 */
+            var mFail = String(msg || '');
+            var isQuota = /429|RESOURCE_EXHAUSTED|무료 (?:API )?호출 한도|한도를 넘/.test(mFail);
+            var isBusy5xx = /\b5\d\d\b|혼잡|overloaded|temporarily unavailable|service unavailable|internal error/i.test(mFail);
+            if (isQuota && isBusy5xx) {
+              guide = '오늘 무료 API 호출 한도를 넘었거나 AI 서버가 잠시 혼잡해요. 잠시 후 다시 눌러 보시고, 계속되면 설정에서 새 키를 넣어 주세요. 녹음은 그대로 저장돼 있고, 메모 칸에서 키보드 마이크로 적으셔도 됩니다.';
+            } else if (isQuota) {
+              guide = '오늘 무료 API 호출 한도를 넘었어요. 잠시 후 다시 시도하시거나 새 키를 넣어 주세요. 녹음은 그대로 저장돼 있고, 메모 칸에서 키보드 마이크로 적으셔도 됩니다.';
+            } else if (isBusy5xx) {
               guide = 'AI 서버가 잠시 혼잡해요. 녹음은 그대로 저장돼 있으니 잠시 후 다시 누르시거나, 메모 칸에서 키보드 마이크로 말씀해 적어 주세요.';
             } else {
               guide = /timeout|지연/.test(msg)

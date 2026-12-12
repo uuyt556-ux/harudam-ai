@@ -20,6 +20,11 @@
   O. test() 가 전부 503 이면 안내문에 '규칙 기반 정리로 대신했어요' 가 없다 (v1.1.13)
   P. 오디오만 503 실패 → 혼잡 안내 + 녹음 보관 안내, '규칙 기반' 문구 없음 (v1.1.13)
   Q. 글 정리 503 실패 → 기본 정리 note 가 반복 없이 '기본 정리로 대신했어요' 한 번 (v1.1.13)
+  R. 오디오만 전부 429 실패 → '무료 API 호출 한도를 넘었어요' 안내, '혼잡' 없음 (v1.1.14)
+  S. 오디오만 429·503 섞여 실패 → 두 원인을 함께 안내(한도 + 혼잡) (v1.1.14)
+  T. test() 가 전부 429 → '오늘 무료 호출 한도를 넘었어요 (429)' 안내, '혼잡' 없음 (v1.1.14)
+  U. tryModels 에 429·503 섞임 → 마지막 오류(503)로 덮지 않고 '(429·503)' 두 원인 안내 (v1.1.14)
+  V. 글 정리 429 실패 → 기본 정리 note 에 한도 초과 원인이 실림 (v1.1.14)
 
 실행:
   LD_LIBRARY_PATH=/workspace/work/pw-libs/usr/lib/x86_64-linux-gnu \
@@ -244,7 +249,7 @@ def main():
         # ── A/B. 실제 MediaRecorder 녹음 → 받아쓰기 (모킹 응답) ──
         ctx, page, errors, calls = new_page(browser, base, key=key)
         check("A1 콘솔 오류 없음", not errors, errors[:3])
-        check("A2 버전 1.1.13", page.evaluate("HDApp.APP.version") == "1.1.13")
+        check("A2 버전 1.1.14", page.evaluate("HDApp.APP.version") == "1.1.14")
         page.evaluate("HDApp.go('record')")
         page.wait_for_timeout(300)
         ctx.grant_permissions(["microphone"])
@@ -563,6 +568,85 @@ def main():
         check("Q1 결과 카드(기본 정리)", page.locator("#organizeResult .res-card").count() == 1)
         check("Q2 note 에 '기본 정리로 대신했어요' 한 번", note.count("기본 정리로 대신했어요") == 1, note)
         check("Q3 note 에 '규칙 기반' 없음", "규칙 기반" not in note, note)
+        ctx.close()
+
+        # ── R/S/U/V. 429(한도) 와 503(혼잡) 안내 분리 (v1.1.14) ──
+        def h_all429(route, u, body, calls):
+            route.fulfill(status=429, content_type="application/json", body=json.dumps(
+                {"error": {"message": "Resource has been exhausted (e.g. check quota)."}}))
+
+        def h_mixed(first_n=3):
+            """앞 first_n 번은 429, 그 뒤는 503 — 실제로 섞여 실패하는 상황"""
+            def h(route, u, body, calls):
+                if len(calls) <= first_n:
+                    route.fulfill(status=429, content_type="application/json", body=json.dumps(
+                        {"error": {"message": "Resource has been exhausted (e.g. check quota)."}}))
+                    return
+                route.fulfill(status=503, content_type="application/json", body=json.dumps(
+                    {"error": {"message": "The model is currently experiencing high demand. Please try again later."}}))
+            return h
+
+        # R. 오디오만 전부 429 → 한도 안내
+        ctx, page, errors, calls = new_page(browser, base, key=key, handler=h_all429)
+        set_audio(page, webm)
+        t0 = time.time()
+        page.click("#btnOrganize")
+        page.wait_for_function("() => !document.querySelector('#btnOrganize').disabled", timeout=60000)
+        took = time.time() - t0
+        toast = page.locator("#toast").inner_text()
+        check("R1 오디오만 429 → 무료 API 호출 한도 안내", "무료 API 호출 한도" in toast, toast)
+        check("R2 429 안내에 '혼잡' 없음", "혼잡" not in toast, toast)
+        check("R3 429 안내에 새 키·녹음 보관 안내", "새 키" in toast and "녹음은 그대로" in toast, toast)
+        check("R4 30초 안에 안내하고 버튼 복구", took < 30 and btn(page)["text"] == "✨ AI 정리하기",
+              "%.1fs %s" % (took, btn(page)))
+        ctx.close()
+
+        # S. 오디오만 429·503 섞임 → 두 원인 함께 안내
+        ctx, page, errors, calls = new_page(browser, base, key=key, handler=h_mixed(3))
+        set_audio(page, webm)
+        t0 = time.time()
+        page.click("#btnOrganize")
+        page.wait_for_function("() => !document.querySelector('#btnOrganize').disabled", timeout=60000)
+        took = time.time() - t0
+        toast = page.locator("#toast").inner_text()
+        check("S1 429·503 섞임 → 한도와 혼잡을 함께 안내", "한도" in toast and "혼잡" in toast, toast)
+        check("S2 세 번째 원인 문구(직접 적기)로 도망가지 않음", "직접 적거나" not in toast, toast)
+        check("S3 40초 안에 안내하고 버튼 복구", took < 40 and btn(page)["text"] == "✨ AI 정리하기",
+              "%.1fs %s" % (took, btn(page)))
+        ctx.close()
+
+        # T. test() 전부 429 → 한도 안내
+        ctx, page, errors, calls = new_page(browser, base, key=key, handler=h_all429)
+        msg = page.evaluate("""async k => {
+            try { await HDGemini.test(k); return 'NO-ERROR'; } catch (e) { return String(e.message || e); }
+        }""", key)
+        check("T1 전부 429 → '오늘 무료 호출 한도를 넘었어요 (429)'",
+              msg.startswith("오늘 무료 호출 한도를 넘었어요") and "(429)" in msg, msg)
+        check("T2 429 안내에 '혼잡' 없음", "혼잡" not in msg, msg)
+        ctx.close()
+
+        # U. tryModels 에 429·503 섞임 → 마지막 오류로 덮지 않는다
+        ctx, page, errors, calls = new_page(browser, base, key=key, handler=h_mixed(2))
+        msg = page.evaluate("""async k => {
+            try {
+                await HDGemini.tryModels(k, {contents: [{role: 'user', parts: [{text: '연결 확인'}]}]},
+                    ['gemini-2.5-flash-lite', 'gemini-2.0-flash', 'gemini-3.5-flash'],
+                    {ms: 4000, deadline: Date.now() + 15000});
+                return 'NO-ERROR';
+            } catch (e) { return String(e.message || e); }
+        }""", key)
+        check("U1 섞임 → '(429·503)' 두 원인 표기", "(429·503)" in msg, msg)
+        check("U2 섞임 → 한도·혼잡을 함께 안내", "한도" in msg and "혼잡" in msg, msg)
+        ctx.close()
+
+        # V. 글 정리 429 실패 → 기본 정리 note 에 한도 원인
+        ctx, page, errors, calls = new_page(browser, base, key=key, handler=h_all429)
+        page.fill("#memoText", "내일 아침까지 거래처에 견적서 보내고 저녁에 정산 확인")
+        page.click("#btnOrganize")
+        page.wait_for_function("() => !document.querySelector('#btnOrganize').disabled", timeout=40000)
+        note = page.locator("#organizeResult .res-card p.fine").first.inner_text()
+        check("V1 글 정리 429 note 에 한도 초과 원인", "한도를 넘" in note and "혼잡" not in note, note)
+        check("V2 note 에 '기본 정리로 대신했어요' 한 번", note.count("기본 정리로 대신했어요") == 1, note)
         ctx.close()
 
         browser.close()
