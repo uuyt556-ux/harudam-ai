@@ -210,7 +210,8 @@ def main():
               page.locator("#organizeResult .res-badge").inner_text())
         check("A7 할 일 2개 담김", page.evaluate("HDApp.state.todos.length") == 2,
               page.evaluate("JSON.stringify(HDApp.state.todos)"))
-        check("A8 무료 횟수 1회 차감", page.evaluate("HDApp.quotaLeft()") == 4,
+        # v1.1.15 — 내 키로 쓰는 AI는 무제한(횟수 차감 없음)
+        check("A8 내 키는 무제한(횟수 차감 없음)", page.evaluate("HDApp.quotaLeft()") == 5,
               page.evaluate("HDApp.quotaLeft()"))
         sent = calls[-1]["body"] if calls else {}
         parts = ((sent.get("contents") or [{}])[0] or {}).get("parts") or []
@@ -253,7 +254,7 @@ def main():
         st = button_state(page)
         toast = page.locator("#toast").inner_text()
         check("C1 키 없이 오디오만 → 버튼 복구", (not st["disabled"]) and st["text"] == "✨ AI 정리하기", st)
-        check("C2 안내 문구 표시", "받아쓰기가 비어 있어요" in toast or "Gemini 키" in toast, toast)
+        check("C2 안내 문구 표시", ("무료 체험" in toast) or ("내용을 직접" in toast) or ("Gemini 키" in toast), toast)
         check("C3 규칙 정리 결과 안 뜸", page.locator("#organizeResult .res-card").count() == 0)
         check("C4 할 일 안 생김", page.evaluate("HDApp.state.todos.length") == 0)
         check("C5 Gemini 호출 없음", len(calls) == 0, len(calls))

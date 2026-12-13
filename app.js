@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  var APP = { name: '하루담', en: 'HaruDam', version: '1.1.14', contact: 'uuyt556@gmail.com' };
+  var APP = { name: '하루담', en: 'HaruDam', version: '1.1.15', contact: 'uuyt556@gmail.com' };
   var ST = window.HDStickers;
   var ENG = window.HDEngine;
   var TH = window.HDTheme;
@@ -198,6 +198,14 @@
     return p;
   }
   function isPremium() { return PLAY_FREE || !!state.pass || (PLAY && PLAY_LEGACY_FREE && !playBillingReady()); }
+  /* ── 키 없는 AI (v1.1.15) ────────────────────────────────
+     · 내 Gemini 키가 있으면   → 본인 키로 AI 무제한 (무료 회원도)
+     · 키가 없고 이용권이 있으면 → 서버 프록시로 AI (키 입력 없이)
+     · 둘 다 없으면            → 기본(규칙) 정리 + 선택 안내 시트 */
+  function proxyReady() {
+    try { return !!(window.HDProxy && window.HDProxy.ready && window.HDProxy.ready()); } catch (e) { return false; }
+  }
+  function proxyAllowed() { return !!(state.pass && proxyReady()); }
   function vHash(str) {
     var h = 2166136261;
     for (var i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
@@ -243,12 +251,13 @@
   }
   function quotaLeft() { return Math.max(0, FREE_LIMIT - quota().count); }
   function useQuota() {
+    /* 내 키로 쓰는 AI, 이용권(프록시)으로 쓰는 AI는 무제한 — 횟수를 세지 않는다 (v1.1.15) */
+    if (state.apiKey || isPremium()) return;
     var q = quota(); q.count += 1; set(K.quota, q); syncPassUI();
   }
   function syncPassUI() {
     var pill = $('#passPill');
     if (!pill) return;
-    var left = quotaLeft();
     if (isPremium() && state.pass) {
       var p = PLANS[state.pass.plan] || PLANS.monthly;
       var d = daysLeft(state.pass.expiresAt);
@@ -259,21 +268,26 @@
       pill.classList.add('on');
       pill.textContent = '전체 무료';
       $('#passDesc').textContent = '플레이 버전 · 모든 기능 무료';
+    } else if (state.apiKey) {
+      pill.classList.remove('on');
+      pill.textContent = '내 키 · AI 무제한';
+      $('#passDesc').textContent = '무료 회원 · 내 Gemini 키로 AI 정리 무제한';
     } else if (PLAY) {
       pill.classList.remove('on');
-      pill.textContent = '무료 · AI ' + left + '회';
-      $('#passDesc').textContent = '무료 회원 · 오늘 AI 정리 ' + left + '회 남음 · Google Play에서 프리미엄을 열 수 있어요';
+      pill.textContent = '무료 · 기본 정리';
+      $('#passDesc').textContent = '무료 회원 · AI 정리는 무료 체험·이용권이나 내 Gemini 키로 열 수 있어요 · Google Play에서 열 수 있어요';
     } else {
       pill.classList.remove('on');
-      pill.textContent = '무료 · AI ' + left + '회';
-      $('#passDesc').textContent = '무료 회원 · 오늘 AI 정리 ' + left + '회 남음';
+      pill.textContent = '무료 · 기본 정리';
+      $('#passDesc').textContent = '무료 회원 · 기본 정리는 무료, AI 정리는 내 Gemini 키나 이용권으로 열 수 있어요';
     }
     var q = quota();
     var used = Math.min(FREE_LIMIT, q.count);
-    $('#quotaFill').style.width = (isPremium() ? 100 : (used / FREE_LIMIT * 100)) + '%';
+    $('#quotaFill').style.width = (isPremium() || state.apiKey ? 100 : (used / FREE_LIMIT * 100)) + '%';
     $('#quotaText').textContent = isPremium()
       ? 'AI 정리 무제한 · 다이어리 무제한'
-      : '오늘 ' + used + ' / ' + FREE_LIMIT + '회 사용 · 다이어리는 무제한';
+      : (state.apiKey ? 'AI 정리 무제한 (내 키) · 다이어리 무제한'
+        : '기본 정리는 무료 · AI 정리와 녹음 받아쓰기는 내 키 또는 이용권으로');
     renderPlans();
     renderDataSummary();
   }
@@ -503,7 +517,7 @@
       a.src = audio.data;
       a.hidden = false;
       var more = ($('#memoText').value || '').trim() ? '' :
-        (state.apiKey ? ' · ✨ AI 정리를 누르면 받아 적어요' : ' · 설정에서 Gemini 키를 연결하면 받아 적어요');
+        (state.apiKey ? ' · ✨ AI 정리를 누르면 받아 적어요' : (proxyAllowed() ? ' · ✨ AI 정리를 누르면 받아 적어요(이용권)' : ' · 설정에서 Gemini 키를 넣거나 이용권을 열면 받아 적어요'));
       $('#recHint').textContent = '녹음 완료 · ' + fmtDuration(audio.duration) + more;
     } else {
       var ed = state.editing;
@@ -607,11 +621,14 @@
 
     var result = null, note = '', heard = '', guide = '';
     try {
-      var canAi = !!state.apiKey && (isPremium() || quotaLeft() > 0);
+      /* 내 키가 있으면 본인 키(무제한), 없고 이용권이 있으면 프록시(키 없이) — v1.1.15 */
+      var hasKey = !!state.apiKey;
+      var viaProxy = !hasKey && proxyAllowed();
+      var canAi = hasKey || viaProxy;
       if (canAi) {
         try {
           var r = await withTimeout(
-            window.HDGemini.organize(state.apiKey, text, todayStr(), audio),
+            window.HDGemini.organize(hasKey ? state.apiKey : '', text, todayStr(), audio),
             audio ? AI_WAIT_AUDIO : AI_WAIT_TEXT
           );
           var data = (r && r.data) || {};
@@ -673,7 +690,10 @@
             var mFail = String(msg || '');
             var isQuota = /429|RESOURCE_EXHAUSTED|무료 (?:API )?호출 한도|한도를 넘/.test(mFail);
             var isBusy5xx = /\b5\d\d\b|혼잡|overloaded|temporarily unavailable|service unavailable|internal error/i.test(mFail);
-            if (isQuota && isBusy5xx) {
+            if (/무료 AI 사용 횟수/.test(mFail)) {
+              /* 이용권 AI 하루 상한 — 원인을 그대로 알리고 녹음이 남아 있음을 알린다 */
+              guide = mFail + ' 녹음은 그대로 저장돼 있어요. 내일 다시 누르거나, 설정에서 내 Gemini API 키를 넣어 주세요.';
+            } else if (isQuota && isBusy5xx) {
               guide = '오늘 무료 API 호출 한도를 넘었거나 AI 서버가 잠시 혼잡해요. 잠시 후 다시 눌러 보시고, 계속되면 설정에서 새 키를 넣어 주세요. 녹음은 그대로 저장돼 있고, 메모 칸에서 키보드 마이크로 적으셔도 됩니다.';
             } else if (isQuota) {
               guide = '오늘 무료 API 호출 한도를 넘었어요. 잠시 후 다시 시도하시거나 새 키를 넣어 주세요. 녹음은 그대로 저장돼 있고, 메모 칸에서 키보드 마이크로 적으셔도 됩니다.';
@@ -695,13 +715,12 @@
       } else if (text) {
         result = ENG.analyze(text);
         result.mode = 'rule';
-        note = state.apiKey
-          ? '오늘 무료 AI 정리 ' + FREE_LIMIT + '회를 다 써서 기본 정리로 처리했어요. 이용권을 등록하면 무제한이에요.'
-          : 'Gemini 키를 연결하면 더 정확하게 정리해요. 지금은 기본 정리로 처리했어요.';
+        note = '기본 정리로 담았어요. 키 없이 AI로 정리하려면 아래 선택지에서 골라 주세요.';
+        openAiChoice();
       } else {
-        guide = state.apiKey
-          ? '오늘 무료 AI 정리 ' + FREE_LIMIT + '회를 다 써서 녹음을 받아 적지 못했어요. 내용을 직접 적거나 내일 다시 시도해 주세요.'
-          : '받아쓰기가 비어 있어요. 내용을 적거나 설정에서 Gemini 키를 연결하면 녹음 파일도 AI가 바로 받아적어 정리해 드려요.';
+        /* 키도 이용권도 없음 → 선택 안내 시트를 띄우고 녹음은 그대로 둔다 */
+        openAiChoice();
+        guide = '녹음은 그대로 있어요. 무료 체험·이용권으로 키 없이 AI 받아쓰기를 열거나, 설정에서 내 Gemini 키를 넣어 보세요.';
       }
 
       if (!result) {
@@ -2763,6 +2782,14 @@
     var k = state.apiKey;
     $('#apiKey').value = k;
     setKeyStatus(k ? '저장된 키로 연결돼 있어요. (끝 6자리 …' + k.slice(-6) + ')' : '아직 연결하지 않았어요.', k ? 'ok' : '');
+    var note = $('#aiModeNote');
+    if (note) {
+      note.textContent = k
+        ? '내 키로 AI 정리를 무제한으로 써요. (이 기기에만 저장)'
+        : (proxyAllowed() ? '이용권이 있어서 내 키 없이 AI를 써요. 하루 30회까지이고, 내 키를 넣으면 무제한이에요.'
+          : (proxyReady() ? '내 키를 넣으면 AI 정리를 무제한으로 써요. 이용권(프리미엄)이 있으면 키 없이도 바로 써요.'
+            : '내 키를 넣으면 AI 정리를 무제한으로 써요.'));
+    }
     var dg = $('#audioDiag');
     if (dg) {
       var d = diagLoad();
@@ -2784,7 +2811,20 @@
 
   async function testKey() {
     var key = $('#apiKey').value.trim();
-    if (!key) { setKeyStatus('키를 입력해 주세요.', 'err'); return; }
+    if (!key) {
+      if (!proxyReady()) { setKeyStatus('키를 입력해 주세요.', 'err'); return; }
+      /* 키가 없어도 이용권이 있으면 프록시 연결을 확인한다 */
+      setKeyStatus('이용권 AI 연결 확인 중…');
+      $('#btnTestKey').disabled = true;
+      try {
+        var rp = await window.HDGemini.test('');
+        setKeyStatus('이용권 AI 연결됨 · 사용 모델 ' + rp.model, 'ok');
+        toast('이용권 AI 연결 성공 ✨');
+      } catch (e) {
+        setKeyStatus('연결 실패: ' + e.message, 'err');
+      } finally { $('#btnTestKey').disabled = false; }
+      return;
+    }
     setKeyStatus('연결 확인 중…');
     $('#btnTestKey').disabled = true;
     try {
@@ -2807,6 +2847,38 @@
     $('#payBackdrop').hidden = false;
   }
   function closePay() { $('#payBackdrop').hidden = true; }
+
+  /* ─────────── AI 사용 방법 선택 시트 (v1.1.15) ───────────
+     키도 이용권도 없는 무료 사용자가 AI 버튼을 눌렀을 때:
+     ① 무료 체험/이용권으로 키 없이 바로 ② 내 Gemini 키 입력 ③ 기본 정리 */
+  function openAiChoice() {
+    var bd = $('#aiChoiceBackdrop');
+    if (!bd) {
+      toast('설정에서 이용권을 열거나 내 Gemini 키를 넣으면 AI를 쓸 수 있어요.', false, 5000);
+      go('settings');
+      return;
+    }
+    bd.hidden = false;
+  }
+  function closeAiChoice() {
+    var bd = $('#aiChoiceBackdrop');
+    if (bd) bd.hidden = true;
+  }
+  function aiChoiceTrial() {
+    closeAiChoice();
+    var B = window.HDBilling;
+    if (B && B.supported()) { openPlayPay(B.TRIAL_SKU); return; }
+    go('settings');
+    toast('무료 체험은 플레이스토어에서 설치한 앱에서 열 수 있어요. 같을 때는 이용권을 열거나 내 Gemini 키를 넣어 주세요.', false, 5200);
+  }
+  function aiChoiceKey() {
+    closeAiChoice();
+    go('settings');
+    setTimeout(function () {
+      var el = $('#apiKey');
+      if (el) { try { el.focus(); } catch (e) {} }
+    }, 380);
+  }
 
   /* ─────────── 플레이 모드 결제 ─────────── */
   function applyPlayPass(pass) {
@@ -3169,17 +3241,25 @@
       var key = $('#apiKey').value.trim();
       state.apiKey = key;
       set(K.key, key);
-      setKeyStatus(key ? '키를 저장했어요. 연결 테스트로 확인해 보세요.' : '키를 지웠어요. 기본 정리로 동작해요.', key ? 'ok' : '');
+      setKeyStatus(key ? '키를 저장했어요. 연결 테스트로 확인해 보세요.' : (proxyAllowed() ? '내 키를 지웠어요. 이용권 AI(키 없이)로 동작해요.' : '키를 지웠어요. 기본 정리로 동작해요.'), key ? 'ok' : '');
       toast(key ? 'API 키를 저장했어요' : 'API 키를 지웠어요');
+      syncPassUI();
     };
     $('#btnTestKey').onclick = testKey;
     $('#btnClearKey').onclick = function () {
       state.apiKey = '';
       set(K.key, '');
       $('#apiKey').value = '';
-      setKeyStatus('키를 지웠어요. 기본 정리로 동작해요.');
+      setKeyStatus(proxyAllowed() ? '키를 지웠어요. 이용권 AI(키 없이)로 동작해요.' : '키를 지웠어요. 기본 정리로 동작해요.');
       toast('API 키를 지웠어요');
+      syncPassUI();
     };
+    /* AI 사용 방법 선택 시트 */
+    if ($('#aiChoiceTrial')) $('#aiChoiceTrial').onclick = aiChoiceTrial;
+    if ($('#aiChoiceKey')) $('#aiChoiceKey').onclick = aiChoiceKey;
+    if ($('#aiChoiceClose')) $('#aiChoiceClose').onclick = closeAiChoice;
+    if ($('#aiChoiceRule')) $('#aiChoiceRule').onclick = function () { closeAiChoice(); toast('기본 정리로 담았어요'); };
+    if ($('#aiChoiceBackdrop')) $('#aiChoiceBackdrop').onclick = function (e) { if (e.target === $('#aiChoiceBackdrop')) closeAiChoice(); };
     $('#btnVoucher').onclick = function () {
       if (PLAY) return;
       var v = parseVoucher($('#voucherInput').value);

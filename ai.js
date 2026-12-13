@@ -12,6 +12,9 @@
    · 1차(JSON 정리)가 시간 초과·혼잡·JSON 실패로 끝나도 2차(받아적기)까지 반드시 간다 (v1.1.12)
    · 실패 시 규칙 기반 정리로 즉시 대체 (v1.1.6) — 단 5xx 안내문에는 '규칙 기반' 문구를 넣지 않는다 (v1.1.13)
    · 429(무료 한도)와 5xx(서버 혼잡)를 구분해 안내 — 섞여 실패해도 마지막 오류로 덮지 않는다 (v1.1.14)
+   · 본인 키가 없고 이용권(프리미엄)이 있으면 서버 프록시로 AI를 쓴다 (v1.1.15)
+     - 본인 키가 있으면 언제나 본인 키를 먼저 쓴다
+     - 프록시 경로도 실패 안내·2차 받아적기 흐름은 그대로다
    ============================================================ */
 (function (global) {
   'use strict';
@@ -31,6 +34,11 @@
   var BUDGET_TEST = 20000;        /* 연결 테스트 전체 대기 한도 */
   var MAX_B64 = 13 * 1024 * 1024; /* 한 요청에 넣는 오디오(base64) 상한 — Gemini 20MB 한도 여유 */
   var TIMEOUT_MSG = '응답이 지연돼 연결하지 못했어요. 잠시 후 다시 시도해 주세요. (timeout)';
+  /* 키 없는 AI(프록시) 안내 — 유료 이용권 사용자 */
+  var PROXY_OFF_MSG = '이용권 AI 연결이 아직 준비되지 않았어요. 설정에서 내 Gemini 키를 넣거나 잠시 후 다시 시도해 주세요.';
+  var PROXY_LIMIT_MSG = '오늘 무료 AI 사용 횟수를 다 썼어요. 내일 다시 쓰시거나, 설정에서 내 Gemini API 키를 넣으면 바로 무제한으로 쓸 수 있어요. (429)';
+  var PROXY_AUTH_MSG = '이용권 AI 연결을 확인하지 못했어요. 앱을 최신 버전으로 업데이트한 뒤 다시 시도해 주세요. (401)';
+  var PROXY_BUSY_MSG = 'AI 요청이 잠시 몰려 응답하지 않아요. 잠시 후 다시 시도해 주세요. (429)';
   var NET_MSG = '인터넷 연결을 확인해 주세요. 네트워크 상태를 확인하고 다시 시도해 주세요.';
   var MAX_TRY = 7;               /* 503·429가 여러 모델에 겹쳐도 살아 있는 모델을 만나도록 후보를 넓힌다 (v1.1.13) */
   var CACHE_KEY = 'harudam.models';
@@ -54,6 +62,40 @@
   function sget(k) { try { return JSON.parse(sessionStorage.getItem(k)); } catch (e) { return null; } }
   function sset(k, v) { try { sessionStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
   function fp(key) { return String(key || '').slice(-6); }
+
+  /* ── 키 없는 AI (프록시) ──────────────────────────────────
+     proxy.js 가 배포 주소(AI_PROXY_URL)를 채우면 ready() 가 true 다.
+     본인 키가 없을 때만 쓴다 — 키가 있으면 예전처럼 본인 키로 직접 부른다. */
+  function proxyOn() {
+    try { return !!(global.HDProxy && global.HDProxy.ready && global.HDProxy.ready()); } catch (e) { return false; }
+  }
+  function isProxyMsg(m) {
+    return /이용권 AI 연결|무료 AI 사용 횟수/.test(String(m || ''));
+  }
+  /* 프록시 한 번 호출 — 성공하면 Gemini 봉투(text)를 돌려준다.
+     결과는 tryModels 와 같은 모양({model, text})이라 부르는 쪽은 구분하지 않는다. */
+  async function proxyCall(body, opts) {
+    if (!proxyOn()) throw new Error(PROXY_OFF_MSG);
+    var ms = Math.max(6000, (opts && opts.ms ? opts.ms : TIMEOUT) + 8000);
+    var r = null;
+    try {
+      r = await global.HDProxy.post(body, { timeout: ms });
+    } catch (e) {
+      if (e && e.message === 'timeout') throw new Error(TIMEOUT_MSG);
+      throw new Error(NET_MSG);
+    }
+    var st = (r && r.status) || 0;
+    var code = (r && r.json && r.json.error && r.json.error.code) || '';
+    if (r && r.ok && r.json && typeof r.json.text === 'string') {
+      return { model: r.json.model || 'proxy', text: r.json.text, viaProxy: true, quota: r.json.quota || null };
+    }
+    if (st === 429) throw new Error(code === 'DAILY_LIMIT' ? PROXY_LIMIT_MSG : PROXY_BUSY_MSG);
+    if (st === 401 || st === 403) throw new Error(PROXY_AUTH_MSG);
+    if (st === 413) throw new Error('녹음이 너무 커요. 3분이 넘는 녹음은 나눠서 해 주세요.');
+    if (st === 504) throw new Error(TIMEOUT_MSG);
+    if (st === 503) throw new Error('지금 쓸 수 있는 AI 모델이 없어요. 잠시 후 다시 시도해 주세요. (503)');
+    throw new Error('AI 서버가 잠시 혼잡해 응답하지 않아요. 잠시 후 다시 시도해 주세요. (' + (st || 'network') + ')');
+  }
 
   /* 성공 모델 기억: 세션은 물론 localStorage에도 남겨 앱을 다시 열어도 바로 그 모델부터 */
   function gget(k) {
@@ -328,6 +370,8 @@
      opts: { ms: 모델당 한도, deadline: 전체 마감 시각(Date.now() 기준 ms) } */
   async function tryModels(key, body, models, opts) {
     opts = opts || {};
+    /* 키 없는 AI — 본인 키가 없을 때만 프록시로 (모델 폴백은 서버가 한다) */
+    if (opts.proxy) return proxyCall(body, opts);
     var perModel = opts.ms || TIMEOUT;
     var deadline = opts.deadline || 0;
     var busy = null, gone = null, timedOut = false;
@@ -645,7 +689,7 @@
     } catch (e) {}
     return t;
   }
-  async function transcribe(key, part, deadline) {
+  async function transcribe(key, part, deadline, useProxy) {
     var body = {
       contents: [{ role: 'user', parts: [
         { text: '첨부한 오디오를 한국어로 그대로 받아 적어 줘. 설명·머리말·따옴표 없이 들린 말만 적고, 끝에 마침표까지 적어. 잘 안 들리는 부분은 …로 표시해.' },
@@ -653,9 +697,9 @@
       ] }],
       generationConfig: { temperature: 0, maxOutputTokens: 1024 }
     };
-    var c = await candidates(key);
+    var c = useProxy ? { list: ['proxy'], all: ['proxy'] } : await candidates(key);
     if (!(deadline - Date.now() > 500)) return '';
-    var r = await tryModels(key, body, c.list, { ms: TIMEOUT_TRANSCRIBE, deadline: deadline, audio: true });
+    var r = await tryModels(key, body, c.list, { ms: TIMEOUT_TRANSCRIBE, deadline: deadline, audio: true, proxy: !!useProxy });
     if (!r.model) return '';
     var out = envelopeText(r.text).replace(/^["'“”]+|["'“”]+$/g, '').trim();
     if (out.replace(/[^0-9A-Za-z가-힣]/g, '').length < 2) return '';
@@ -671,6 +715,7 @@
     if (!m) return false;
     if (m === NET_MSG) return true;                              /* 오프라인·네트워크 단절 */
     if (/API 키가 올바르지|403|권한이 없어요/.test(m)) return true;  /* 키·권한 */
+    if (isProxyMsg(m)) return true;                                  /* 프록시 인증·하루 상한 */
     if (/AI가 정리할 수 없다고 판단/.test(m)) return true;          /* 안전 차단 */
     return false;
   }
@@ -689,6 +734,8 @@
 
   async function organize(key, text, today, audio) {
     var started = Date.now();
+    /* 본인 키가 없고 이용권이 있으면 프록시 — 앱이 고른 경로를 그대로 따른다 */
+    var useProxy = !key && proxyOn();
     var isAudio = !!(audio && audio.data);
     var budget = isAudio ? BUDGET_ORGANIZE_AUDIO : BUDGET_ORGANIZE;
     var deadline = started + budget;
@@ -726,10 +773,10 @@
        실패(시간 초과·혼잡·JSON 형식)해도 여기서 organize()를 빠져나가지 않고
        2차(받아적기)까지 간다 (v1.1.12 — 예전에는 timeout 이 나면 2차를 아예 못 갔다) */
     try {
-      c = await candidates(key);
+      c = useProxy ? { list: ['proxy'], all: ['proxy'] } : await candidates(key);
       if (deadline - Date.now() <= 300) throw new Error(TIMEOUT_MSG);
       emit('organize', c.list[0]);
-      r = await tryModels(key, body, c.list, { ms: isAudio ? TIMEOUT_AUDIO : TIMEOUT, deadline: deadline, audio: !!part });
+      r = await tryModels(key, body, c.list, { ms: isAudio ? TIMEOUT_AUDIO : TIMEOUT, deadline: deadline, audio: !!part, proxy: useProxy });
       if (!r.model) {
         /* 후보가 전부 사라진 모델이면 목록을 새로 받아 새 모델까지 한 번 더 시도.
            429·5xx·timeout·오디오 미지원은 목록을 새로 받아도 달라지지 않으므로 여기 오지 않는다. */
@@ -738,7 +785,7 @@
           await discover(key, true);
           var c2 = await candidates(key);
           var fresh = c2.all.filter(function (id) { return c.list.indexOf(id) === -1; }).slice(0, MAX_TRY);
-          if (fresh.length) r = await tryModels(key, body, fresh, { ms: isAudio ? TIMEOUT_AUDIO : TIMEOUT, deadline: deadline, audio: !!part });
+          if (fresh.length) r = await tryModels(key, body, fresh, { ms: isAudio ? TIMEOUT_AUDIO : TIMEOUT, deadline: deadline, audio: !!part, proxy: useProxy });
         }
       }
       if (r.model) {
@@ -756,7 +803,7 @@
       emit('transcribe');
       var t2 = '', e2 = null;
       try {
-        t2 = await transcribe(key, part, Date.now() + BUDGET_TRANSCRIBE);
+        t2 = await transcribe(key, part, Date.now() + BUDGET_TRANSCRIBE, useProxy);
       } catch (eT) {
         e2 = eT;
         if (fatalAiError(eT)) throw eT;
@@ -772,13 +819,19 @@
 
   /* 연결 테스트: 후보 전부를 끝까지 시도해 1개라도 되면 연결됨 */
   async function test(key) {
-    if (!key || key.length < 20) throw new Error('API 키를 먼저 입력해 주세요.');
-    var c = await candidates(key);
-    if (!c.list.length) throw new Error('모델 목록을 받지 못했어요. 키와 인터넷 연결을 확인해 주세요.');
     var body = {
       contents: [{ role: 'user', parts: [{ text: '연결 확인. "하루담 연결됨"이라고만 답해.' }] }],
       generationConfig: { temperature: 0, maxOutputTokens: 32 }
     };
+    /* 키가 없어도 이용권(프록시)이 있으면 그 연결을 확인한다 */
+    if (!key) {
+      if (!proxyOn()) throw new Error('API 키를 먼저 입력해 주세요.');
+      var rp = await proxyCall(body, { ms: TEST_TIMEOUT });
+      return { model: rp.model, candidates: 0, viaProxy: true };
+    }
+    if (key.length < 20) throw new Error('API 키를 먼저 입력해 주세요.');
+    var c = await candidates(key);
+    if (!c.list.length) throw new Error('모델 목록을 받지 못했어요. 키와 인터넷 연결을 확인해 주세요.');
     var r = await tryModels(key, body, c.list, { ms: TEST_TIMEOUT, deadline: Date.now() + BUDGET_TEST });
     if (!r.model) throw new Error('모델은 보이지만 호출이 막혔어요. 새 API 키를 만들어 주세요.');
     return { model: r.model, candidates: c.all.length };
@@ -793,6 +846,7 @@
     tryModels: tryModels, toInlineAudio: toInlineAudio, wavBase64: wavBase64, toMono: toMono,
     lastConvert: function () { return lastConvert; },
     onEvent: function (fn) { onEvent = fn; },
+    proxyOn: proxyOn,
     FALLBACK: FALLBACK, MAX_TRY: MAX_TRY
   };
 })(typeof window !== 'undefined' ? window : globalThis);
