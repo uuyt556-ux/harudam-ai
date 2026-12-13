@@ -249,7 +249,7 @@ def main():
         # ── A/B. 실제 MediaRecorder 녹음 → 받아쓰기 (모킹 응답) ──
         ctx, page, errors, calls = new_page(browser, base, key=key)
         check("A1 콘솔 오류 없음", not errors, errors[:3])
-        check("A2 버전 1.1.14", page.evaluate("HDApp.APP.version") == "1.1.14")
+        check("A2 버전 1.1.15", page.evaluate("HDApp.APP.version") == "1.1.15")
         page.evaluate("HDApp.go('record')")
         page.wait_for_timeout(300)
         ctx.grant_permissions(["microphone"])
