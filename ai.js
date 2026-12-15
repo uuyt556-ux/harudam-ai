@@ -1,6 +1,9 @@
 /* ============================================================
    하루담 — Gemini 연결 (사용자 본인 API 키)
-   · /v1beta/models 동적 탐색(4초) + 세대별 후보 혼합(7개, v1.1.13)
+   · /v1beta/models 동적 탐색(4초) + 후보 7개 — 3.x lite 우선(v1.1.16)
+     · 2026-12 실측: gemini-3.5-flash-lite·flash-lite-latest 가 0.7~0.9초로 가장 빠르고,
+       2.5-flash-lite·2.0-flash·2.5-flash 는 404('no longer available to new users')라
+       첫 후보로 두면 매번 실패한 뒤에야 다음 모델로 넘어간다
    · 429(무료 한도) · 5xx · timeout 에서도 다음 모델로 자동 폴백
    · 5xx(503 혼잡)는 후보를 넘길 때 0.5초 쉬고, 전부 5xx면 첫 후보로 0.7초 뒤 한 번 더 (v1.1.13)
    · 모델당 타임아웃: 목록 4초 / 연결 테스트 8초 / AI 정리 12초(녹음 파일은 9초)
@@ -46,16 +49,16 @@
   var TTL = 6 * 60 * 60 * 1000;
   var GOOD_TTL = 7 * 24 * 60 * 60 * 1000;
 
-  /* 목록 조회가 실패해도 시도할 정적 후보 (2026-12 기준) */
+  /* 목록 조회가 실패해도 시도할 정적 후보 (2026-12 실측 순서 — 빠른 것부터) */
   var FALLBACK = [
-    'gemini-3.8-flash',
     'gemini-3.5-flash-lite',
+    'gemini-flash-lite-latest',
     'gemini-3.6-flash',
     'gemini-3.5-flash',
-    'gemini-3-flash',
+    'gemini-3.8-flash',
+    'gemini-flash-latest',
     'gemini-2.5-flash-lite',
-    'gemini-2.0-flash',
-    'gemini-flash-latest'
+    'gemini-2.0-flash'
   ];
   var SKIP = /(tts|image|imagen|embedding|embed|vision|learnlm|aqa|veo|native-audio|audio)/i;
 
@@ -144,8 +147,27 @@
      5초짜리 녹음 하나에 20~40초를 쏟는다. 짧은 받아적기에는 필요 없으니
      0으로 꺼서 보낸다. (지원하지 않는 모델은 필드를 다시 빼고 재시도) */
   function canThink(id) { return gen(id) >= 205 && kind(id) !== 'pro'; }
+  /* thinkingConfig 를 거절한 모델은 기억해 두고 다시는 붙이지 않는다 (v1.1.16) */
+  var NOTHINK_KEY = 'harudam.noThink';
+  function noThinkList() { var v = gget(NOTHINK_KEY); return (v && v.list) || []; }
+  function noteNoThink(id) {
+    id = modelId(id);
+    if (!id) return;
+    var l = noThinkList();
+    if (l.indexOf(id) !== -1) return;
+    l.push(id);
+    gset(NOTHINK_KEY, { list: l.slice(-12) });
+  }
+  /* 3.x lite(gemini-3.5-flash-lite·gemini-flash-lite-latest)는 thinkingConfig{thinkingBudget:0}를
+     400 "Request contains an invalid argument." 로 거절한다(2026-12 실측). lite 는 생각이 짧아
+     끌 필요도 없으니 아예 붙이지 않는다. 그 밖의 모델이 거절하면 그때 필드를 빼고 한 번 더 부른다. */
+  function wantsThinking(id) {
+    if (!canThink(id)) return false;
+    if (gen(id) >= 300 && kind(id) === 'lite') return false;
+    return noThinkList().indexOf(modelId(id)) === -1;
+  }
   function withThinking(body, model) {
-    if (!canThink(model) || !body || !body.generationConfig) return body;
+    if (!wantsThinking(model) || !body || !body.generationConfig) return body;
     var gc = Object.assign({}, body.generationConfig, { thinkingConfig: { thinkingBudget: 0 } });
     return Object.assign({}, body, { generationConfig: gc });
   }
@@ -155,8 +177,11 @@
     delete gc.thinkingConfig;
     return Object.assign({}, body, { generationConfig: gc });
   }
+  /* 우리가 붙인 thinkingConfig 가 원인일 수 있는 400 — 필드를 빼고 같은 모델을 한 번 더 부른다.
+     3.5-flash-lite 의 문구는 "Request contains an invalid argument." 라 이름으로는 알 수 없다 (v1.1.16) */
   function thinkingRejected(status, msg) {
     if (status !== 400) return false;
+    if (/invalid argument/i.test(msg || '')) return true;
     return /thinking|thinkingBudget|Unknown name|Invalid JSON payload|budget 0|must be greater/i.test(msg || '');
   }
   function newestFirst(a, b) {
@@ -260,9 +285,13 @@
      무료 키는 모델마다 한도가 따로 잡혀 있고 3.x 계열은 무료 한도가 0이거나
      매우 낮아 429·응답 지연이 잦다. 모바일에서 1~2초 안에 답을 받으려면
      빠르고 무료 한도가 넉넉한 모델을 앞에 둬야 한다.
-     → 후보 7개를 이 순서로 고른다 (v1.1.13 — 예전 4개).
-       1) 이전에 성공한 모델(goodId)  2) gemini-2.5-flash-lite
-       3) gemini-2.0-flash  4) 최신 3.x flash 1개  5) gemini-flash-latest */
+     → 후보 7개를 이 순서로 고른다 (v1.1.16 — 2026-12 실측 기준).
+       1) 이전에 성공한 모델(goodId)
+       2) 3.x lite (gemini-3.5-flash-lite 등, 실측 0.7~0.9초)
+       3) gemini-flash-lite-latest (lite 별칭)
+       4) gemini-3.6-flash → 최신 3.x flash
+       5) gemini-flash-latest
+       6) gemini-2.5-flash-lite · gemini-2.0-flash (새 키에는 404 — 옛 키용으로 맨 뒤에만) */
   async function candidates(key) {
     var f = fp(key);
     var found = await discover(key, false);
@@ -296,24 +325,30 @@
 
     /* 1) 이전에 성공한 모델 — 같은 키면 가장 믿을 만하다 */
     add(goodId);
-    /* 2) 무료 한도가 넉넉하고 응답이 빠른 경량 모델 — 2.5-flash-lite 최우선 */
-    if (!add('gemini-2.5-flash-lite')) {
-      add(pickModel(known, function (id) { return kind(id) === 'lite' && isFreeGenerous(id); }, true));
-    }
-    /* 3) 안정 구세대 2.0-flash */
-    add('gemini-2.0-flash');
-    /* 4) 최신 3.x flash 1개 (목록에 실제로 있는 모델 우선) */
+    /* 2) 3.x lite — 가장 빠르고 JSON 스키마도 그대로 받는다 (2026-12 실측 0.7~0.9초).
+       실제 제공 목록에 있는 lite → 알려진 이름 → 별칭 순서 */
+    function is3Lite(id) { return kind(id) === 'lite' && gen(id) >= 300 && !isPreview(id); }
+    add(pickModel(live, is3Lite, false) || pickModel(known, is3Lite, false) || 'gemini-3.5-flash-lite');
+    /* 3) lite 별칭 — 같은 계열 최신 lite 를 가리킨다 */
+    add('gemini-flash-lite-latest');
+    /* 4) 3.x flash — 3.8-flash 는 혼잡(503), 3.7-flash 는 40초 넘게 지연이 있어,
+       실측으로 1초 안에 답한 3.6-flash 를 먼저 두고 그다음 최신 3.x flash */
+    add('gemini-3.6-flash');
     add(pickModel(live, function (id) { return kind(id) === 'flash' && gen(id) >= 300; }, false) ||
         pickModel(known, function (id) { return kind(id) === 'flash' && gen(id) >= 300; }, false));
-    /* 5) 별칭 */
+    /* 5) flash 별칭 — 30초 넘게 걸릴 때가 있어 뒤에 둔다 */
     add('gemini-flash-latest');
+    /* 6) 예전 세대 — 2026-12 부로 새 키에는 404. 옛 키에서는 살아 있을 수 있어 맨 뒤에만 둔다 */
+    add('gemini-2.5-flash-lite');
+    add('gemini-2.0-flash');
 
-    /* 자리가 남으면 무료 한도가 넉넉한 모델 → 그다음 나머지(pro 제외)로 채운다 */
+    /* 자리가 남으면 무료 한도가 넉넉한 모델 → 그다음 lite·flash 계열로 채운다.
+       gemini-4-*, omni, nano-banana 같은 다른 계열은 글 정리에 쓸 수 없다 */
     for (var i = 0; i < known.length && out.length < MAX_TRY; i++) {
       if (isFreeGenerous(known[i]) && kind(known[i]) !== 'pro') add(known[i]);
     }
     for (var j = 0; j < known.length && out.length < MAX_TRY; j++) {
-      if (kind(known[j]) !== 'pro') add(known[j]);
+      if (kind(known[j]) === 'lite' || kind(known[j]) === 'flash') add(known[j]);
     }
     return { list: out.slice(0, MAX_TRY), all: out };
   }
@@ -409,8 +444,10 @@
         /* 오프라인·네트워크 단절: 다른 모델을 시도해도 같으므로 바로 알린다 */
         throw new Error(NET_MSG);
       }
-      /* 생각 끄기 필드를 모르는 모델 — 필드를 빼고 같은 모델을 한 번 더 */
-      if (!res.ok && thinkingRejected(res.status, errText(txt))) {
+      /* 생각 끄기 필드를 모르는 모델 — 필드를 빼고 같은 모델을 한 번 더.
+         거절한 모델은 기억해 두어 다음 호출부터는 붙이지 않는다 (v1.1.16) */
+      if (!res.ok && payload !== body && thinkingRejected(res.status, errText(txt))) {
+        noteNoThink(model);
         var plain = stripThinking(payload);
         if (plain && (!deadline || deadline - Date.now() > 800)) {
           try {
@@ -442,6 +479,9 @@
         continue;
       }
       if (modelGone(res.status, msg)) { gone = { status: res.status, txt: txt }; only5xx = false; continue; }
+      /* 그 모델만 요청 형식을 거절한 400("Request contains an invalid argument.") → 다음 모델로.
+         예: thinkingConfig·스키마·오디오 조합을 받지 않는 모델 (v1.1.16) */
+      if (res.status === 400 && /invalid argument/i.test(msg)) { gone = { status: res.status, txt: txt }; only5xx = false; continue; }
       /* 오디오를 못 읽는 모델(400: audio/inline 미지원) → 다음 모델로 */
       if (opts.audio && res.status === 400 &&
           /audio|inline|media|modality|mime|not supported|unsupported|invalid argument/i.test(msg)) {
