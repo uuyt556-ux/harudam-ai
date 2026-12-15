@@ -7,7 +7,7 @@
   C. decodeAudioData 가 영영 안 끝나는 기기 → 변환 4초 안에 포기, 6초 안에 안내
   D. 모델이 영영 안 답하는 상황 → 1차 22초 + 2차 14초 = 42초 안에 버튼 복구(v1.1.12)
   E. JSON+오디오를 거절(400)하는 모델 → '받아적기만' 2차 경로로 성공
-  F. thinkingConfig: 2.5/3.x 에는 켜서 보내고 2.0-flash 에는 넣지 않는다
+  F. thinkingConfig: 3.x lite 에는 붙이지 않고(v1.1.16), 2.0-flash 에도 넣지 않는다
   G. thinkingConfig 를 모르는 모델(400 Unknown name) → 필드 빼고 같은 모델 재시도
   H. 3분 초과 녹음 → 변환 시도 없이 바로 안내
   I. 글로만 정리(기존 동작) — 오디오 안 실림, 프롬프트 유지
@@ -249,7 +249,7 @@ def main():
         # ── A/B. 실제 MediaRecorder 녹음 → 받아쓰기 (모킹 응답) ──
         ctx, page, errors, calls = new_page(browser, base, key=key)
         check("A1 콘솔 오류 없음", not errors, errors[:3])
-        check("A2 버전 1.1.15", page.evaluate("HDApp.APP.version") == "1.1.15")
+        check("A2 버전 1.1.16", page.evaluate("HDApp.APP.version") == "1.1.16")
         page.evaluate("HDApp.go('record')")
         page.wait_for_timeout(300)
         ctx.grant_permissions(["microphone"])
@@ -328,8 +328,8 @@ def main():
         gcs = [(c["url"].split("/models/")[1].split(":")[0], c["body"]["generationConfig"].get("thinkingConfig"))
                for c in calls]
         first = gcs[0] if gcs else ("", None)
-        check("F1 첫 후보 2.5-flash-lite 에 thinkingBudget 0",
-              first[0] == "gemini-2.5-flash-lite" and first[1] == {"thinkingBudget": 0}, gcs[:2])
+        check("F1 첫 후보 3.x lite — thinking 은 붙이지 않는다(400 회피, v1.1.16)",
+              first[0] == "gemini-3.5-flash-lite" and first[1] is None, gcs[:2])
         check("F2 2.0-flash 요청에는 thinkingConfig 없음(필드 미지원)",
               all(tc is None for m, tc in gcs if m == "gemini-2.0-flash"), gcs[:3])
         ctx.close()
@@ -338,10 +338,16 @@ def main():
         state = {"n": 0}
 
         def h_unknown(route, u, body, calls):
-            if "thinkingConfig" in body.get("generationConfig", {}):
+            model = u.split("/models/")[1].split(":")[0]
+            if "thinkingConfig" in (body.get("generationConfig") or {}):
                 state["n"] += 1
                 route.fulfill(status=400, content_type="application/json", body=json.dumps(
                     {"error": {"message": "Invalid JSON payload received. Unknown name \"thinkingConfig\""}}))
+                return
+            if "flash-lite" in model:
+                # v1.1.16: lite 에는 thinking 을 붙이지 않으므로, 혼잡으로 넘겨 non-lite 에서 400 을 재현한다
+                route.fulfill(status=503, content_type="application/json", body=json.dumps(
+                    {"error": {"message": "high demand"}}))
                 return
             route.fulfill(status=200, content_type="application/json", body=json.dumps(envelope(AI_JSON)))
 
@@ -351,8 +357,10 @@ def main():
         page.wait_for_function("() => !document.querySelector('#btnOrganize').disabled", timeout=30000)
         check("G1 Unknown name → 필드 제거 후 성공", state["n"] >= 1 and
               page.locator("#organizeResult .res-card").count() == 1, state)
-        check("G2 두 번째 요청엔 thinkingConfig 없음",
-              len(calls) >= 2 and "thinkingConfig" not in calls[1]["body"]["generationConfig"], len(calls))
+        check("G2 필드를 빼고 부른 요청엔 thinkingConfig 없음",
+              len(calls) >= 2
+              and "thinkingConfig" not in (calls[-1]["body"].get("generationConfig") or {})
+              and any("thinkingConfig" in (c["body"].get("generationConfig") or {}) for c in calls), len(calls))
         ctx.close()
 
         # ── E. JSON+오디오 400 → 받아적기만 2차 경로 ──
